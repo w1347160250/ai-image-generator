@@ -2,6 +2,7 @@ const API_BASE = "";
 const GENERATION_STATE_KEY = "aiImageGenerationState";
 
 const optionsForm = document.getElementById("options");
+const model = document.getElementById("model");
 const count = document.getElementById("n");
 const size = document.getElementById("size");
 const outputFormat = document.getElementById("outputFormat");
@@ -10,6 +11,31 @@ const layer = document.getElementById("layer");
 const partialPreview = document.getElementById("partialPreview");
 
 for (let i = 1; i <= 10; i++) count.add(new Option(`${i} 张`, String(i)));
+
+async function loadModelStatus() {
+    const sunburst = model.querySelector('[value="sunburst"]');
+    try {
+        const response = await fetch(`${API_BASE}/api/health`, {
+            credentials: "same-origin",
+            cache: "no-store",
+        });
+        if (!response.ok) throw new Error("无法读取模型配置");
+        const health = await response.json();
+        sunburst.disabled = health.sunburst_configured !== true;
+        sunburst.textContent = sunburst.disabled
+            ? "Sunburst · 精细制作（未配置）"
+            : "Sunburst · 精细制作";
+    } catch (err) {
+        sunburst.textContent = "Sunburst · 配置检查失败，请刷新";
+    }
+}
+
+model.addEventListener("change", () => {
+    document.getElementById("modelTip").textContent = model.value === "sunburst"
+        ? "Sunburst 更注重细节和编辑一致性，适合产品精修、复杂构图和最终交付，生成较慢。"
+        : "Flare 出图快，适合海报初稿、营销配图和批量试稿。";
+});
+loadModelStatus();
 
 function toggleGroup(id, visible) {
     const group = document.getElementById(id);

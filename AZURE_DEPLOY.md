@@ -36,11 +36,20 @@ After deployment, open:
 - Image appears and can be downloaded
 - Request two images and check that both remain downloadable after reload.
 
-### GPT Image 2.6 Flare
+### GPT Image 2.6 Flare and Sunburst
 
 Use the **deployment name** configured in Azure, not necessarily the model ID.
 Install the updated backend requirements and use the `/openai/v1` endpoint.
-No new app settings are required. See the [Azure generation](https://learn.microsoft.com/en-us/azure/foundry/reference/rest/images-create-image),
+Keep `AZURE_OPENAI_DEPLOYMENT` for Flare. In App Service → Environment variables
+→ App settings, optionally add `AZURE_OPENAI_DEPLOYMENT_SUNBURST` with the
+actual Sunburst deployment name (for example `gpt-image-2.6-sunburst`). Apply
+the change. Both deployments must be accessible with the same endpoint and API key.
+`GET /api/health` reports `sunburst_configured`, not a live model access check.
+`POST /api/generate` accepts `model=flare` (default) or `model=sunburst` for
+both generation and edits. Without the optional setting, Sunburst is disabled
+and explicit Sunburst requests are rejected rather than rerouted.
+
+See the [Azure generation](https://learn.microsoft.com/en-us/azure/foundry/reference/rest/images-create-image),
 [edit](https://learn.microsoft.com/en-us/azure/foundry/reference/rest/images-create-image-edit-multipart-images-create-image-edit-json)
 and [OpenAI image guides](https://developers.openai.com/api/docs/guides/image-generation).
 

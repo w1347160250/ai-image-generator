@@ -59,12 +59,13 @@ def finish(batch, **kwargs):
     return batch.client.get(path).json
 
 
-def test_batch_round_trip(batch):
+def test_batch_round_trip(batch, app_module):
     options = dict(n=2, quality="xhigh", complexity="medium", size="1536x864",
                    output_format="webp", output_compression=0, background="transparent")
     task = finish(batch, json={**FIELDS, **options})
     assert len(batch.requests) == 1
     body = json.loads(batch.requests[0].content)
+    assert body["model"] == app_module.DEPLOYMENT
     assert options.items() <= body.items()
     assert "access_code" not in body
     assert task["status"] == "completed"
@@ -74,16 +75,38 @@ def test_batch_round_trip(batch):
 
 
 @pytest.mark.parametrize("kind,count", [("markup", 1), ("mask", 2)])
-def test_batch_edit(batch, kind, count):
+def test_batch_edit(batch, kind, count, app_module, monkeypatch):
+    monkeypatch.setattr(app_module, "SUNBURST_DEPLOYMENT", "studio-pro")
     task = finish(batch, data={**FIELDS, "images": [png() for _ in range(count)],
-                               kind: png(), "n": "2", "quality": "max"})
+                               kind: png(), "n": "2", "quality": "max", "model": "sunburst"})
     assert task["status"] == "completed"
     assert task["input_image_count"] == count
     req, = batch.requests
     assert req.url.path.endswith("/images/edits")
+    assert b'name="model"\r\n\r\nstudio-pro' in req.content
     assert f'name="{kind}"'.encode() in req.content
     assert b'name="quality"\r\n\r\nmax' in req.content
     assert b'name="n"\r\n\r\n2' in req.content
+
+
+def test_select_model_per_request(batch, app_module, monkeypatch):
+    monkeypatch.setattr(app_module, "SUNBURST_DEPLOYMENT", "studio-pro")
+    assert batch.client.get("/api/health").json["sunburst_configured"] is True
+    for model in ("sunburst", "flare"):
+        task = finish(batch, json={**FIELDS, "model": model, "n": 2})
+        assert task["status"] == "completed"
+    assert [json.loads(req.content)["model"] for req in batch.requests] == [
+        "studio-pro", app_module.DEPLOYMENT,
+    ]
+
+
+def test_reject_unavailable_or_arbitrary_model(batch, app_module, monkeypatch):
+    monkeypatch.setattr(app_module, "SUNBURST_DEPLOYMENT", "")
+    assert batch.client.get("/api/health").json["sunburst_configured"] is False
+    for model in ("sunburst", "other-deployment"):
+        response = batch.client.post("/api/generate", json={**FIELDS, "model": model})
+        assert response.status_code == 400
+    assert not batch.pending
 
 
 def test_missing_output_preserves_partial_results(batch):

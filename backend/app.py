@@ -27,6 +27,7 @@ logger = logging.getLogger("app")
 
 ENDPOINT = os.environ.get("AZURE_OPENAI_ENDPOINT", "").strip()
 DEPLOYMENT = os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-image-2").strip()
+SUNBURST_DEPLOYMENT = os.environ.get("AZURE_OPENAI_DEPLOYMENT_SUNBURST", "").strip()
 API_KEY = os.environ.get("AZURE_OPENAI_API_KEY", "").strip()
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "").strip()
 AZURE_STORAGE_CONNECTION_STRING = os.environ.get("AZURE_STORAGE_CONNECTION_STRING", "").strip()
@@ -279,7 +280,15 @@ def _image_options(data):
             raise ValueError(f"{key} 必须是 {minimum}–{maximum} 的整数")
         return int(raw)
 
-    options = {"n": integer("n", 1, 1, 10)}
+    model = data.get("model", "flare")
+    if model not in ("flare", "sunburst"):
+        raise ValueError("模型仅支持 Flare 或 Sunburst")
+    if model == "sunburst" and not SUNBURST_DEPLOYMENT:
+        raise ValueError("尚未配置 Sunburst 部署，请选择 Flare 或联系管理员")
+    options = {
+        "model": SUNBURST_DEPLOYMENT if model == "sunburst" else DEPLOYMENT,
+        "n": integer("n", 1, 1, 10),
+    }
     for key, values in {
         "quality": ("low", "medium", "high", "xhigh", "max", "auto"),
         "output_format": tuple(OUTPUT_TYPES),
@@ -366,7 +375,6 @@ def _generate_with_uploaded_images(prompt, options, image_bytes_list):
     if not image_bytes_list:
         try:
             return client.images.generate(
-                model=DEPLOYMENT,
                 prompt=prompt,
                 **options,
             )
@@ -382,7 +390,6 @@ def _generate_with_uploaded_images(prompt, options, image_bytes_list):
         try:
             image_arg = image_files[0] if len(image_files) == 1 else image_files
             return client.images.edit(
-                model=DEPLOYMENT,
                 image=image_arg,
                 prompt=prompt,
                 **options,
@@ -525,7 +532,8 @@ def index():
 @app.route("/api/health", methods=["GET"])
 def health_check():
     logger.info("Health check endpoint called.")
-    return jsonify({"status": "ok", "deployment": DEPLOYMENT})
+    return jsonify({"status": "ok", "deployment": DEPLOYMENT,
+                    "sunburst_configured": bool(SUNBURST_DEPLOYMENT)})
 
 
 _tasks = {}

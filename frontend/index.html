@@ -58,6 +58,14 @@
         </div>
 
         <form id="options">
+        <div class="form-group">
+            <label for="model">生图模型 · GPT Image 2.6</label>
+            <select id="model" name="model" aria-describedby="modelTip">
+                <option value="flare">Flare · 快速生成</option>
+                <option value="sunburst" disabled>Sunburst · 精细制作（检查配置中）</option>
+            </select>
+            <p id="modelTip" class="field-tip" aria-live="polite">Flare 出图快，适合海报初稿、营销配图和批量试稿。</p>
+        </div>
         <div class="options-row">
             <div class="form-group">
                 <label for="n">生成张数</label>
