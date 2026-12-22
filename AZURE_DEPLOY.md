@@ -11,7 +11,13 @@ The Flask backend serves both API and frontend static files.
 
 ## 2) Deploy
 
-From project root:
+Pushes to `main` automatically deploy to `tepmimages` (Production) via
+[GitHub Actions OIDC](.github/workflows/main_tepmimages.yml). To redeploy,
+select **AIG - Deploy Azure (OIDC)** → **Run workflow** on `main`.
+The manual Publish Profile workflow requires `AZURE_WEBAPP_PUBLISH_PROFILE`;
+it does not run on push.
+
+For a separate Azure CLI deployment, run from the project root:
 
 ```bash
 chmod +x deploy_azure_appservice.sh
