@@ -39,9 +39,9 @@
         <section class="panel controls" aria-label="创作设置">
         <div class="editor">
             <div class="prompt-group">
-                <label for="prompt">图片描述</label>
+                <label for="prompt">描述你想创作的画面</label>
                 <div id="dropZone">
-                    <textarea id="prompt" rows="3" maxlength="32000" placeholder="描述你想创作的画面、光线和风格…"></textarea>
+                    <textarea id="prompt" rows="4" maxlength="32000" placeholder="例如：设计一张公司年会海报，蓝紫色科技风，画面上方留出标题位置…"></textarea>
                     <div class="prompt-tools">
                         <label for="imageInput" class="upload" title="点击、拖入或粘贴图片，每张不超过 10 MB">
                             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M3 17l5-5 4 4 3-3 5 5M19 2v8m-4-4h8"/><circle cx="9" cy="8" r="1"/></svg>
@@ -72,6 +72,60 @@
 
         <form id="options">
             <fieldset>
+                <legend>画面比例 <span id="dimensions"></span></legend>
+                <div class="choices ratios">
+                    <label title="由模型决定尺寸">
+                        <input type="radio" name="ratio" value="auto" checked>
+                        <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3M12 7l1.5 3.5L17 12l-3.5 1.5L12 17l-1.5-3.5L7 12l3.5-1.5z"/></svg>自动</span>
+                    </label>
+                    <label title="1:1 · 头像、社交配图"><input type="radio" name="ratio" value="1:1"><span>方形</span></label>
+                    <label title="16:9 · PPT、电脑壁纸"><input type="radio" name="ratio" value="16:9"><span>横版</span></label>
+                    <label title="9:16 · 手机壁纸、短视频"><input type="radio" name="ratio" value="9:16"><span>竖版</span></label>
+                    <label title="2:3 · 海报、邀请函"><input type="radio" name="ratio" value="2:3"><span>海报</span></label>
+                    <label title="3:2 · 横向照片"><input type="radio" name="ratio" value="3:2"><span>照片</span></label>
+                </div>
+            </fieldset>
+            <fieldset>
+                <legend>创作模式 <span id="customMode" class="hidden">已自定义</span></legend>
+                <div class="choices modes">
+                    <label>
+                        <input type="radio" name="mode" value="fast">
+                        <span>
+                            <strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2 4 14h7l-1 8 10-13h-7z"/></svg>快速</strong>
+                            <small>灵感草稿</small>
+                        </span>
+                    </label>
+                    <label>
+                        <input type="radio" name="mode" value="balanced" checked>
+                        <span>
+                            <strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4c.8 6.1 2.8 8.2 9 9-6.2.8-8.2 2.9-9 9-.8-6.1-2.8-8.2-9-9 6.2-.8 8.2-2.9 9-9ZM19 1v6m-3-3h6"/></svg>均衡</strong>
+                            <small>日常推荐</small>
+                        </span>
+                    </label>
+                    <label>
+                        <input type="radio" name="mode" value="fine" id="fine" disabled>
+                        <span>
+                            <strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 9 5-6h10l5 6-10 12zM2 9h20M9 9l3-6 3 6-3 12z"/></svg>精细</strong>
+                            <small id="fineTip">检查中…</small>
+                        </span>
+                    </label>
+                </div>
+            </fieldset>
+            <div class="form-group count-row">
+                <label for="n">生成张数</label>
+                <div class="stepper">
+                    <button type="button" id="minus" aria-label="减少一张">−</button>
+                    <input id="n" name="n" value="1" readonly>
+                    <button type="button" id="plus" aria-label="增加一张">+</button>
+                </div>
+            </div>
+        <details id="moreOptions">
+            <summary>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
+                更多设置
+                <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <fieldset>
                 <legend>生成模型 <span>GPT Image 2.6</span></legend>
                 <div class="choices models">
                     <label title="适合海报初稿、营销配图和批量试稿">
@@ -91,22 +145,12 @@
                 </div>
             </fieldset>
             <fieldset>
-                <legend>图片比例 <span id="dimensions"></span></legend>
-                <div class="choices ratios">
-                    <label><input type="radio" name="ratio" value="1:1" checked><span>1:1</span></label>
-                    <label><input type="radio" name="ratio" value="2:3"><span>2:3</span></label>
-                    <label><input type="radio" name="ratio" value="3:2"><span>3:2</span></label>
-                    <label><input type="radio" name="ratio" value="16:9"><span>16:9</span></label>
-                    <label><input type="radio" name="ratio" value="9:16"><span>9:16</span></label>
-                </div>
-            </fieldset>
-            <fieldset>
                 <legend>分辨率</legend>
                 <div class="choices segments">
-                    <label><input type="radio" name="resolution" value="standard" checked><span>标准</span></label>
+                    <label><input type="radio" name="resolution" value="standard"><span>标准</span></label>
                     <label><input type="radio" name="resolution" value="2k"><span>2K</span></label>
                     <label><input type="radio" name="resolution" value="4k"><span>4K</span></label>
-                    <label><input type="radio" name="resolution" value="auto"><span>自动</span></label>
+                    <label><input type="radio" name="resolution" value="auto" checked><span>自动</span></label>
                     <label><input type="radio" name="resolution" value="custom"><span>自定义</span></label>
                 </div>
             </fieldset>
@@ -117,15 +161,14 @@
             <fieldset>
                 <legend>质量</legend>
                 <div class="choices segments">
-                    <label><input type="radio" name="quality" value="low" checked><span>低</span></label>
-                    <label><input type="radio" name="quality" value="medium"><span>中</span></label>
+                    <label><input type="radio" name="quality" value="low"><span>低</span></label>
+                    <label><input type="radio" name="quality" value="medium" checked><span>中</span></label>
                     <label><input type="radio" name="quality" value="high"><span>高</span></label>
                     <label><input type="radio" name="quality" value="xhigh"><span>超高</span></label>
                     <label><input type="radio" name="quality" value="max"><span>最高</span></label>
                     <label><input type="radio" name="quality" value="auto"><span>自动</span></label>
                 </div>
             </fieldset>
-        <div class="options-row">
             <div class="form-group">
                 <label for="outputFormat">输出格式</label>
                 <select id="outputFormat" name="output_format">
@@ -136,25 +179,10 @@
                     <option value="gif" disabled>GIF 动画（coming soon）</option>
                 </select>
             </div>
-            <div class="form-group">
-                <label for="n">生成张数</label>
-                <div class="stepper">
-                    <button type="button" id="minus" aria-label="减少一张">−</button>
-                    <input id="n" name="n" value="1" readonly>
-                    <button type="button" id="plus" aria-label="增加一张">+</button>
-                </div>
+            <div class="form-group hidden" id="compressionGroup">
+                <label for="compression">输出压缩参数（0–100，100 保留最多细节）</label>
+                <input id="compression" name="output_compression" type="number" min="0" max="100" value="100" required>
             </div>
-        </div>
-        <div class="form-group hidden" id="compressionGroup">
-            <label for="compression">输出压缩参数（0–100，100 保留最多细节）</label>
-            <input id="compression" name="output_compression" type="number" min="0" max="100" value="100" required>
-        </div>
-        <details>
-            <summary>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
-                高级选项
-                <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-            </summary>
             <div class="options-row">
                 <div class="form-group">
                     <label for="complexity">构图规划复杂度</label>
@@ -192,6 +220,7 @@
                     </select>
                 </div>
             </div>
+            <button type="button" id="resetOptions">恢复推荐设置</button>
         </details>
         </form>
         </div>
@@ -200,7 +229,7 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M9 17c0-4-4-4.5-4-9a7 7 0 0 1 14 0c0 4.5-4 5-4 9H9Zm1 4h4M12 17v-6m-2-2 2 2 2-2"/>
                 </svg>
-                为节省资源，请详细描述需求并选择合适的生成参数。
+                为节省资源，请写清需求。使用推荐设置即可开始。
             </p>
             <button id="generateBtn" type="button" aria-describedby="resourceTip">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4c.8 6.1 2.8 8.2 9 9-6.2.8-8.2 2.9-9 9-.8-6.1-2.8-8.2-9-9 6.2-.8 8.2-2.9 9-9ZM19 1v7m-3.5-3.5h7"/></svg>
@@ -251,7 +280,7 @@
                 <path d="M210 46v12m-6-6h12M50 25v10m-5-5h10" stroke="#9679cf" stroke-width="2" stroke-linecap="round"/>
             </svg>
             <h3>让想象成为画面</h3>
-            <p>输入图片描述，在这里预览你的作品</p>
+            <p>写下你的想法，点击「开始创作」即可生成</p>
         </div>
         <div id="loading" class="loading hidden">
             <div class="spinner"></div>

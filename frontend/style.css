@@ -7,7 +7,7 @@
     --border: #303035;
     --muted: #a1a1ac;
     --accent: #ac8bff;
-    --gap: 16px;
+    --gap: 22px;
     --inset: clamp(16px, 2vw, 32px);
 }
 body {
@@ -155,7 +155,7 @@ legend span { float: right; }
     resize: vertical;
     width: 100%;
     min-height: 60px;
-    height: 63px;
+    height: clamp(105px, 17vh, 210px);
     padding: 0;
     border: none;
     background: transparent;
@@ -199,7 +199,7 @@ legend span { float: right; }
 .models svg { grid-row: span 2; width: 24px; height: 24px; color: var(--accent); }
 .models label + label svg { color: #efb067; }
 .models strong { font-size: 15px; color: #f1f0f5; font-weight: 600; }
-.models small { color: var(--muted); font-size: 12px; }
+.models small, .modes small { color: var(--muted); font-size: 12px; }
 .models input:checked + span::after {
     content: "";
     position: absolute;
@@ -211,8 +211,12 @@ legend span { float: right; }
     border-radius: 50%;
     box-shadow: 0 0 0 3px #a678ff25;
 }
-.ratios span { flex-direction: column; padding: 9px 0 6px; gap: 4px; font-size: 12px; }
+.modes span { flex-direction: column; padding: 13px 0; gap: 5px; }
+.modes strong { display: flex; align-items: center; gap: 5px; font-size: 15px; font-weight: 600; }
+.modes input:checked + span small, #customMode { color: var(--accent); }
+.ratios span { flex-direction: column; padding: 10px 0 8px; gap: 6px; font-size: 12px; }
 .ratios span::before { content: ""; width: 15px; height: 15px; border: 1.5px solid; border-radius: 3px; }
+.ratios [value="auto"] + span::before { content: none; }
 .ratios [value="2:3"] + span::before { width: 10px; }
 .ratios [value="3:2"] + span::before { width: 18px; height: 12px; margin-block: 1.5px; }
 .ratios [value="16:9"] + span::before { width: 21px; height: 11px; margin-block: 2px; }
@@ -232,7 +236,9 @@ select, .form-group input, #layer, .stepper {
 }
 select { font-size: 13px; }
 option { background: var(--control); }
-.stepper { display: flex; padding: 0; }
+.count-row { display: flex; align-items: center; justify-content: space-between; }
+.count-row > label { margin: 0; width: auto; }
+.stepper { display: flex; padding: 0; width: 126px; }
 .stepper button { flex: 0 0 38px; border: none; background: none; font-size: 19px; padding: 0; }
 .stepper button:enabled:hover { color: var(--accent); background: #ffffff09; }
 .stepper input { text-align: center; height: 100%; padding: 0; border: none; background: none; font-weight: 600; }
@@ -242,7 +248,8 @@ summary::-webkit-details-marker { display: none; }
 summary:hover { color: var(--accent); }
 .chevron { margin-left: auto; transition: transform .2s; }
 details[open] .chevron { transform: rotate(180deg); }
-details .options-row { margin-top: 14px; }
+details > :not(summary) { margin-top: 15px; }
+#resetOptions { width: 100%; color: #cebaff; }
 .actions { margin-top: auto; }
 #resourceTip {
     display: flex;
@@ -325,19 +332,20 @@ dialog::backdrop { background: #08080beb; }
     .actions { flex: none; }
 }
 @media (min-width: 851px) and (max-height: 910px) {
-    :root { --gap: clamp(10px, 7vh - 44px, 17px); --inset: 16px; }
+    :root { --gap: clamp(12px, 6vh - 30px, 22px); --inset: 16px; }
     header { min-height: 60px; }
     main { height: calc(100svh - 76px); }
     .controls { padding: 16px 19px; }
     legend, .form-group > label, .prompt-group > label { margin-bottom: 6px; }
     #dropZone { padding: 9px 11px; }
-    #prompt { height: clamp(46px, 20vh - 108px, 74px); min-height: 45px; }
+    #prompt { height: clamp(68px, 32vh - 150px, 140px); }
     .prompt-tools { margin-top: 5px; }
     .models span { padding-block: 7px; }
     summary { padding-top: 10px; }
 }
 @media (min-width: 851px) and (max-height: 790px) {
-    .ratios span { flex-direction: row; padding: 8px 0; }
+    .ratios span { padding-block: 7px; gap: 4px; }
+    .modes span { padding-block: 9px; }
     .controls { padding-block: 12px; }
     #generateBtn { height: 43px; }
     #resourceTip { margin-bottom: 7px; }
@@ -348,6 +356,7 @@ dialog::backdrop { background: #08080beb; }
     .segments span { min-height: 28px; }
     .stepper, select { height: 36px; padding-block: 0; }
     #resourceTip { font-size: 12px; }
+    .modes span { padding-block: 6px; gap: 2px; }
 }
 @media (max-width: 850px) {
     :root { --inset: 14px; --gap: 16px; }
@@ -377,6 +386,7 @@ dialog::backdrop { background: #08080beb; }
     #accessCodeGroup { flex: 1; min-width: 120px; }
     #accessCode { width: 100%; }
     #codeHint { left: 0; right: auto; }
+    #prompt { height: 105px; }
     .workspace-title, footer { padding-inline: 13px; }
     .workspace-title { gap: 6px; flex-wrap: wrap; }
     #resultStatus { font-size: 12px; }
@@ -393,9 +403,9 @@ dialog::backdrop { background: #08080beb; }
     .controls { padding-block: 12px; }
     legend, .form-group > label, .prompt-group > label { margin-bottom: 6px; }
     #dropZone { padding: 10px; }
-    #prompt { height: 52px; min-height: 52px; }
+    #prompt { height: clamp(66px, 11svh, 96px); }
     .prompt-tools { margin-top: 5px; }
-    .models span { padding-block: 8px; }
+    .models span, .modes span { padding-block: 9px; }
     .ratios span { padding-block: 6px; }
     summary { padding-top: 10px; }
 }

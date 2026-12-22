@@ -44,14 +44,34 @@ const sizes = {
     "2k": { "1:1": "2048x2048", "2:3": "1344x2016", "3:2": "2016x1344", "16:9": "2048x1152", "9:16": "1152x2048" },
     "4k": { "16:9": "3840x2160", "9:16": "2160x3840" },
 };
+const modes = {
+    fast: { model: "flare", resolution: "standard", quality: "low", complexity: "low" },
+    balanced: { model: "flare", resolution: "standard", quality: "medium", complexity: "" },
+    fine: { model: "sunburst", resolution: "2k", quality: "high", complexity: "high" },
+};
 const controls = options.elements;
+
+function applyMode(name, ratio = controls.ratio.value || "auto", count = $("n").value) {
+    const preset = modes[name];
+    options.reset();
+    controls.mode.value = name;
+    controls.model.value = preset.model;
+    controls.quality.value = preset.quality;
+    controls.complexity.value = preset.complexity;
+    $("n").value = count;
+    // The API accepts either automatic sizing or explicit dimensions, never both.
+    if (ratio === "auto" && preset.resolution === "2k") ratio = "1:1";
+    controls.ratio.value = ratio;
+    controls.resolution.value = ratio === "auto" ? "auto" : preset.resolution;
+    updateOptions();
+}
 
 function settings() {
     const resolution = controls.resolution.value;
     const size = resolution === "custom" ? $("customSize").value.trim()
         : resolution === "auto" ? "auto" : sizes[resolution][controls.ratio.value];
     return {
-        model: controls.model.value === "sunburst" ? "Sunburst" : "Flare",
+        model: controls.model.value,
         n: Number($("n").value),
         size,
         quality: controls.quality.value,
@@ -61,7 +81,8 @@ function settings() {
 
 function describe(config) {
     const size = config.size === "auto" ? "自动尺寸" : config.size.replace("x", "×");
-    return [config.model, `${config.n} 张`, size || "待填尺寸", qualityLabels[config.quality],
+    const model = { flare: "Flare", sunburst: "Sunburst" }[config.model] || config.model;
+    return [model, `${config.n} 张`, size || "待填尺寸", qualityLabels[config.quality],
         config.output_format.toUpperCase()].join(" · ");
 }
 
@@ -74,10 +95,16 @@ function updateOptions() {
     const resolution = controls.resolution.value;
     const presets = sizes[resolution];
     const ratio = controls.ratio;
-    if (resolution === "4k" && !presets[ratio.value]) {
-        ratio.value = ratio.value === "2:3" ? "9:16" : "16:9";
+    if (resolution === "auto") {
+        ratio.value = "auto";
+    } else if (resolution === "custom") {
+        for (const choice of ratio) choice.checked = false;
+    } else if (!presets[ratio.value]) {
+        ratio.value = resolution === "4k" ? (ratio.value === "2:3" ? "9:16" : "16:9") : "1:1";
     }
-    for (const choice of ratio) choice.disabled = !presets?.[choice.value];
+    for (const choice of ratio) {
+        choice.disabled = resolution === "4k" && choice.value !== "auto" && !presets[choice.value];
+    }
     const config = settings();
     const jpeg = config.output_format === "jpeg";
     $("minus").disabled = config.n <= 1;
@@ -89,9 +116,14 @@ function updateOptions() {
     toggleField("customGroup", "customSize", resolution === "custom");
     toggleField("compressionGroup", "compression", jpeg);
     toggleField("layerGroup", "layer", Boolean($("layerKind").value));
-    $("dimensions").textContent = presets ? config.size.replace("x", " × ")
+    $("dimensions").textContent = presets ? `${ratio.value} · ${config.size.replace("x", " × ")}`
         : resolution === "auto" ? "由模型决定" : "自定义尺寸";
-    $("settings").textContent = describe(config);
+    const mode = options.querySelector(".modes input:checked + span strong");
+    visible("customMode", !mode);
+    const aspect = options.querySelector(".ratios input:checked + span");
+    $("settings").textContent = mode
+        ? `${mode.textContent} · ${ratio.value === "auto" ? "自动比例" : aspect.textContent} · ${config.n} 张`
+        : `自定义 · ${describe(config)}`;
 }
 
 $("minus").onclick = () => changeCount(-1);
@@ -138,9 +170,13 @@ async function loadModelStatus() {
         const health = await api("/api/health");
         sunburst.disabled = health.sunburst_configured !== true;
         $("modelTip").textContent = sunburst.disabled ? "未配置" : "精细制作";
+        $("fineTip").textContent = sunburst.disabled ? "暂不可用" : "细节优先";
     } catch {
         $("modelTip").textContent = "检查失败，请刷新";
+        $("fineTip").textContent = "检查失败";
     }
+    $("fine").disabled = sunburst.disabled;
+    document.querySelectorAll(".refine").forEach((btn) => { btn.disabled = sunburst.disabled; });
 }
 
 if (document.fullscreenEnabled) {
@@ -302,15 +338,43 @@ function viewOriginal(url) {
 $("closeViewer").onclick = () => $("viewer").close();
 $("viewer").onclose = () => $("original").removeAttribute("src");
 
-async function reuseImage(url, name) {
+async function refineImage(file) {
+    const { model, resolution, quality, complexity } = modes.fine;
+    const bitmap = await createImageBitmap(file);
+    const aspect = bitmap.width / bitmap.height;
+    bitmap.close();
+    const size = Object.values(sizes[resolution]).find((value) => {
+        const [width, height] = value.split("x").map(Number);
+        return Math.abs(width / height - aspect) < 0.001;
+    });
+    const fields = new FormData();
+    fields.set("prompt", "请精细重绘参考图，保留主体、构图、比例、色彩和文字内容，提升纹理和细节表现。");
+    fields.set("images", file);
+    fields.set("model", model);
+    fields.set("quality", quality);
+    fields.set("complexity", complexity);
+    fields.set("size", size || "auto");
+    fields.set("n", "1");
+    fields.set("output_format", "png");
+    submitGeneration(fields);
+}
+
+async function reuseImage(url, name, refine = false) {
+    if (refine && !confirm("将只用这张图作为参考，重新生成 1 张精细版。细节可能改变，会产生新的生成费用。继续？")) return;
     try {
-        const response = await fetch(url, { credentials: "same-origin" });
+        const response = await fetch(url, { credentials: "same-origin", signal: AbortSignal.timeout(60000) });
         if (!response.ok) throw new Error("无法读取原图，请重新下载后上传");
         const blob = await response.blob();
-        addFiles([new File([blob], name, { type: blob.type })]);
+        const file = new File([blob], name, { type: blob.type });
+        if (refine) {
+            if (file.size > 10 * 1024 * 1024) return showError("原图超过 10 MB，请压缩后作为参考图上传");
+            await refineImage(file);
+            return;
+        }
+        addFiles([file]);
         $("dropZone").scrollIntoView({ block: "center" });
     } catch (error) {
-        showError(error.message);
+        showError(error instanceof DOMException ? "读取原图失败，请重试" : error.message);
     }
 }
 
@@ -352,7 +416,10 @@ function showGeneratedImages(result) {
                 image.src = `${thumb}?preview=1`;
             }
             card.append(zoom);
-            actions.append(button("继续编辑", () => reuseImage(url, name)));
+            const refine = button("精细重绘", () => reuseImage(url, name, true));
+            refine.className = "refine";
+            refine.disabled = $("fine").disabled;
+            actions.append(refine, button("继续编辑", () => reuseImage(url, name)));
         }
         card.append(actions);
         grid.append(card);
@@ -385,15 +452,14 @@ async function pollTask(state) {
         }
         if (task?.status === "completed" || task?.status === "failed") {
             currentTask = null;
+            saveState(null);
             if (!task.images?.length) {
-                saveState(null);
                 throw new Error(task.error || "生成失败，请重试");
             }
             const result = {
                 images: task.images, error: task.error, archive: task.archive_url,
                 elapsed: task.elapsed_seconds, summary: task.model ? describe(task) : state.summary,
             };
-            saveState(result);
             showGeneratedImages(result);
             return;
         }
@@ -441,25 +507,26 @@ function generateImage() {
     if ($("layerKind").value && !$("layer").files.length) return showError("请上传对应的透明 PNG 编辑层");
     if (!options.reportValidity()) return;
 
-    const config = settings();
     const fields = new FormData(options);
+    fields.delete("mode");
     fields.delete("resolution");
     fields.delete("ratio");
     fields.set("prompt", prompt);
-    fields.set("size", config.size);
+    fields.set("size", settings().size);
     if (!fields.get("complexity")) fields.delete("complexity");
     files.forEach((file) => fields.append("images", file));
     if ($("layerKind").value) fields.append($("layerKind").value, $("layer").files[0]);
-    submitGeneration(config, fields);
+    submitGeneration(fields);
 }
 
-function submitGeneration(config, fields) {
+function submitGeneration(fields) {
     if ($("generateBtn").disabled) return;
     const code = $("accessCode").value.trim();
     if (!authenticated && !code) {
         $("accessCode").focus();
         return showError("请先使用 Microsoft 登录，或输入访问口令");
     }
+    const config = Object.fromEntries(fields);
     const summary = describe(config);
     const is4K = config.size.split("x").some((side) => Number(side) >= 3840);
     if ((is4K || config.n >= 3) && !confirm(`${summary}\n本次生成可能产生较高费用，等待时间也会更长。确认生成？`)) return;
@@ -478,7 +545,7 @@ function submitGeneration(config, fields) {
         try {
             const data = await api("/api/generate", init);
             if (!data.task_id) throw new Error("服务器未返回任务");
-            repeatRequest = { taskId: data.task_id, config, fields };
+            repeatRequest = { taskId: data.task_id, fields };
             return { taskId: data.task_id, startedAt, summary };
         } catch (error) {
             if (error.status !== 409 || !error.taskId) throw error;
@@ -502,19 +569,28 @@ function restoreGenerationState() {
         return;
     }
     if (state?.taskId) resumeTask(state);
-    else if (state?.images?.length && lastResult?.images[0].image_url !== state.images[0].image_url) {
-        repeatRequest = null;
-        showGeneratedImages(state);
-    }
+    else if (state) saveState(null); // Discard results cached by older versions.
 }
 
-options.onchange = updateOptions;
-$("customSize").oninput = updateOptions;
+options.oninput = ({ target }) => {
+    if (target.name === "mode") return applyMode(target.value);
+    if (target.name === "ratio") {
+        if (target.value === "auto") controls.resolution.value = "auto";
+        else if (!sizes[controls.resolution.value]) {
+            controls.resolution.value = modes[controls.mode.value]?.resolution || "standard";
+        }
+    } else if ($("moreOptions").contains(target)) {
+        for (const choice of controls.mode) choice.checked = false;
+    }
+    updateOptions();
+};
+$("moreOptions").addEventListener("invalid", () => { $("moreOptions").open = true; }, true);
+$("resetOptions").onclick = () => applyMode("balanced", "auto", 1);
 $("layerKind").onchange = updateOptions;
 options.onsubmit = (event) => event.preventDefault();
 $("generateBtn").onclick = generateImage;
 $("again").onclick = () => {
-    if (repeatRequest) submitGeneration(repeatRequest.config, repeatRequest.fields);
+    if (repeatRequest) submitGeneration(repeatRequest.fields);
     else generateImage();
 };
 $("retry").onclick = () => resumeTask(currentTask);

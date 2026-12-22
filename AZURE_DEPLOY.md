@@ -38,9 +38,12 @@ After deployment, open:
 ## 3) Verify
 
 - Home page loads
-- Enter prompt and click generate
+- Sign in or enter the access code. Enter a prompt and generate without changing settings.
 - Image appears and can be downloaded
-- Request two images and check that both remain downloadable after reload.
+- Request two images. Reload during generation and verify the same task resumes
+  without a second submission. After completion, switch tabs and verify both
+  images remain downloadable. Reload again: the canvas should be empty and
+  no previous thumbnails should be requested.
 
 ### GPT Image 2.6 Flare and Sunburst
 
@@ -64,6 +67,16 @@ Any authenticated Microsoft session or valid access code grants the same
 generation and editing options, regardless of email domain. This includes
 configured models, multiple images, automatic/custom/2K/4K sizes, all quality
 levels, complexity, background, moderation and progressive previews.
+
+The UI starts with **均衡** (Flare, medium quality, model-default complexity),
+automatic sizing and one PNG. **快速** uses Flare with low quality and low
+complexity. Both use standard dimensions when a ratio is selected. **精细**
+requires Sunburst and uses high quality, high complexity and 2K (square if
+switching from automatic sizing). Choosing **自动** explicitly sends `size=auto`
+instead of fixed dimensions. Changing **更多设置** selects custom settings;
+choosing a preset restores its defaults, while **恢复推荐设置** also resets
+the ratio and count. **精细重绘** confirms a new, billable single-image edit
+using only the selected result, with automatic sizing for non-preset ratios.
 
 `POST /api/generate` accepts `n` (1–10, default 1), `size`, `quality`, `complexity`,
 `background`, `moderation` and `output_format`. Use `output_compression` only for
@@ -89,7 +102,8 @@ with `generated/`. SVG is download-only.
 one active job per Microsoft user ID or guest browser session. HTTP 409 returns
 the existing `task_id`. Completed/failed records expire after 24 hours and are
 cleaned lazily. This is not cross-worker coordination: restarts lose running
-jobs. The browser retains only the latest result or pending task for retry.
+jobs. The browser stores only a pending task for recovery. Finished results
+stay on the current page until reload; download them before refreshing.
 
 ## 4) Update deployment (same app)
 
