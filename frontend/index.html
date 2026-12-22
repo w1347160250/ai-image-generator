@@ -32,52 +32,149 @@
 
         <div class="form-group">
             <label for="prompt">图片描述</label>
-            <textarea id="prompt" rows="3" placeholder="例如：一只戴着墨镜的柴犬在海边冲浪"></textarea>
+            <textarea id="prompt" rows="3" maxlength="32000" placeholder="例如：一只戴着墨镜的柴犬在海边冲浪"></textarea>
         </div>
 
         <div class="form-group">
             <label for="imageInput">参考图片（可选，可多选）</label>
             <input id="imageInput" type="file" accept="image/*" multiple>
-            <p class="field-tip">可一次上传多张图，AI 会结合这些图片和你的描述一起处理。</p>
+            <p class="field-tip">最多 8 张，每张不超过 10 MB。编辑时第一张为主图，其余用于参考。</p>
         </div>
 
         <div id="previewArea" class="preview hidden">
             <div id="previewGrid" class="preview-grid"></div>
             <button id="clearImageBtn" type="button" class="ghost-btn" onclick="clearSelectedImage()">移除参考图</button>
+            <label for="layerKind">局部编辑</label>
+            <select id="layerKind">
+                <option value="">仅使用提示词</option>
+                <option value="mask">蒙版 · 重绘透明区域</option>
+                <option value="markup">标注 · 用圈线指示修改位置</option>
+            </select>
+            <div id="layerGroup" class="hidden">
+                <label for="layer">与主图同尺寸的透明 PNG</label>
+                <input id="layer" type="file" accept="image/png">
+                <p class="field-tip">蒙版小于 4 MB，标注层最多 10 MB。请在描述中说明要修改的内容。</p>
+            </div>
         </div>
 
+        <form id="options">
         <div class="options-row">
             <div class="form-group">
+                <label for="n">生成张数</label>
+                <select id="n" name="n"></select>
+            </div>
+            <div class="form-group">
                 <label for="size">尺寸</label>
-                <select id="size">
+                <select id="size" name="size">
                     <option value="1024x1024">1024×1024（方形）</option>
                     <option value="1024x1536">1024×1536（竖版）</option>
                     <option value="1536x1024">1536×1024（横版）</option>
-                </select>
-            </div>
-            <div class="form-group">
-                <label for="quality">质量</label>
-                <select id="quality">
-                    <option value="low">低（快速）</option>
-                    <option value="medium">中</option>
-                    <option value="high">高（较慢）</option>
+                    <option value="auto">自动</option>
+                    <option value="1536x864">16:9 横屏</option>
+                    <option value="864x1536">9:16 竖屏</option>
+                    <option value="2048x2048">2K 方形</option>
+                    <option value="3840x2160">4K 横屏</option>
+                    <option value="2160x3840">4K 竖屏</option>
+                    <option value="512x512" disabled>512×512（GIF）</option>
+                    <option value="custom">自定义</option>
                 </select>
             </div>
         </div>
+        <div class="form-group hidden" id="customGroup">
+            <label for="customSize">宽x高 · 16 的倍数，最长边 3840，长短边比 ≤ 3:1</label>
+            <input id="customSize" type="text" required pattern="[0-9]{1,4}x[0-9]{1,4}" placeholder="1536x864">
+        </div>
+        <div class="options-row">
+            <div class="form-group">
+                <label for="quality">质量</label>
+                <select id="quality" name="quality">
+                    <option value="low">低（快速）</option>
+                    <option value="medium">中</option>
+                    <option value="high">高（较慢）</option>
+                    <option value="xhigh">超高</option>
+                    <option value="max">最高</option>
+                    <option value="auto">自动</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="outputFormat">输出格式</label>
+                <select id="outputFormat" name="output_format">
+                    <option value="png">PNG</option>
+                    <option value="jpeg">JPEG</option>
+                    <option value="webp">WebP</option>
+                    <option value="svg">SVG 矢量（需权限）</option>
+                    <option value="gif">GIF 动画（预览权限）</option>
+                </select>
+            </div>
+        </div>
+        <div class="form-group hidden" id="compressionGroup">
+            <label for="compression">输出压缩参数（0–100，100 保留最多细节）</label>
+            <input id="compression" name="output_compression" type="number" min="0" max="100" value="100" required>
+        </div>
+        <div class="options-row hidden" id="gifGroup">
+            <div class="form-group">
+                <label for="frames">帧数（2–16）</label>
+                <input id="frames" name="frame_count" type="number" min="2" max="16" value="9" required>
+            </div>
+            <div class="form-group">
+                <label for="duration">每帧毫秒（20–2000）</label>
+                <input id="duration" name="frame_duration_ms" type="number" min="20" max="2000" value="200" required>
+            </div>
+        </div>
+        <details>
+            <summary>高级选项 · 构图、背景与预览</summary>
+            <div class="options-row">
+                <div class="form-group">
+                    <label for="complexity">构图规划复杂度</label>
+                    <select id="complexity" name="complexity">
+                        <option value="">模型默认</option>
+                        <option value="low">低 · 快速探索</option>
+                        <option value="medium">中 · 均衡</option>
+                        <option value="high">高 · 复杂布局</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="background">背景</label>
+                    <select id="background" name="background">
+                        <option value="auto">自动</option>
+                        <option value="opaque">不透明</option>
+                        <option value="transparent">透明</option>
+                    </select>
+                </div>
+            </div>
+            <div class="options-row">
+                <div class="form-group">
+                    <label for="partial">渐进预览（单张静态位图）</label>
+                    <select id="partial" name="partial_images">
+                        <option value="0">关闭</option>
+                        <option value="1">最多 1 次</option>
+                        <option value="2">最多 2 次</option>
+                        <option value="3">最多 3 次</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="moderation">内容审核</label>
+                    <select id="moderation" name="moderation">
+                        <option value="auto">自动</option>
+                        <option value="low">较低（仍受 Azure 策略限制）</option>
+                    </select>
+                </div>
+            </div>
+        </details>
+        <p class="field-tip">多张、高分辨率、高质量和渐进预览可能增加费用与等待时间。可用参数以 Azure 部署权限和配额为准。</p>
+        </form>
 
-        <button id="generateBtn" onclick="generateImage()">生成图片</button>
+        <button id="generateBtn" type="button" onclick="generateImage()">生成图片</button>
 
         <div id="loading" class="loading hidden">
             <div class="spinner"></div>
             <p>正在生成中，请稍候...</p>
+            <img id="partialPreview" class="hidden" alt="生成中的预览">
         </div>
 
         <div id="error" class="error hidden"></div>
 
-        <div id="resultArea" class="result hidden">
-            <img id="resultImage" alt="生成的图片">
-            <button class="download-btn" onclick="downloadImage()">💾 下载图片</button>
-        </div>
+        <div id="resultArea" class="result hidden" aria-live="polite"></div>
     </div>
 
     <script src="app.js"></script>

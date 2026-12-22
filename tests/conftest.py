@@ -44,7 +44,7 @@ def client(app_module, monkeypatch):
     避免真正调用 Azure OpenAI / Blob，也避免依赖后台线程时序。
     """
 
-    def _fake_run_generate_task(task_id, prompt, size, quality, uploaded_image_bytes_list):
+    def _fake_run_generate_task(task_id, prompt, options, uploaded_image_bytes_list):
         # 直接把任务置为完成，写入一个假的图片地址。
         with app_module._tasks_lock:
             app_module._tasks[task_id]["status"] = "completed"

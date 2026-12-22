@@ -132,6 +132,8 @@ label {
 }
 
 input[type="password"],
+input[type="number"],
+input[type="text"],
 textarea,
 select {
     width: 100%;
@@ -233,6 +235,17 @@ input[type="file"] {
 
 .options-row .form-group {
     flex: 1;
+    min-width: 0;
+}
+
+#options, summary, #clearImageBtn { margin-bottom: 16px; }
+summary { cursor: pointer; color: #cbbdff; }
+#layerGroup, #partialPreview { margin-top: 12px; }
+#partialPreview { max-width: 100%; border-radius: 14px; }
+.result {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+    gap: 24px;
 }
 
 #generateBtn {

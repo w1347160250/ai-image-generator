@@ -1,8 +1,8 @@
 flask
 flask-cors
-openai
+openai>=3.74.1
 requests
 gunicorn
 azure-storage-blob
-Pillow
+Pillow>=10
 msal

@@ -13,7 +13,8 @@ from flask_cors import CORS
 from openai import OpenAI
 from azure.storage.blob import BlobServiceClient, ContentSettings, generate_blob_sas, BlobSasPermissions
 from openai import BadRequestError, RateLimitError
-from PIL import Image
+from PIL import Image, ImageOps
+from azure.core.exceptions import AzureError
 
 try:
     from backend import auth as auth_module
@@ -74,6 +75,14 @@ client = OpenAI(
 
 MAX_UPLOAD_IMAGES = 8
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+OUTPUT_TYPES = {
+    "png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp",
+    "gif": "image/gif", "svg": "image/svg+xml",
+}
+
+
+class ImageRequestError(RuntimeError):
+    """可直接展示给用户的图片请求错误。"""
 
 
 def is_request_authorized(getf) -> bool:
@@ -94,16 +103,12 @@ def _extract_from_connection_string(connection_string: str):
     return parts
 
 
-def _extract_image_bytes(result):
-    if not getattr(result, "data", None):
-        raise RuntimeError("模型返回为空")
-    first = result.data[0]
-
-    b64_data = getattr(first, "b64_json", None)
+def _extract_image_bytes(item):
+    b64_data = getattr(item, "b64_json", None)
     if b64_data:
-        return base64.b64decode(b64_data)
+        return base64.b64decode(b64_data, validate=True)
 
-    image_url = getattr(first, "url", None)
+    image_url = getattr(item, "url", None)
     if image_url:
         resp = requests.get(image_url, timeout=60)
         if not resp.ok:
@@ -129,24 +134,29 @@ def _build_blob_filename(prompt: str, prefix: str, index: int | None = None) -> 
     return f"{prefix}-{prompt_slug}{index_part}-{timestamp}-{short_id}.png"
 
 
-def _upload_to_blob(image_bytes: bytes, prompt: str):
+def _upload_to_blob(image_bytes: bytes, prompt: str, output_format: str = "png"):
     if not AZURE_STORAGE_CONNECTION_STRING or not AZURE_STORAGE_CONTAINER_GENERATED:
         raise RuntimeError(
             "请配置 AZURE_STORAGE_CONNECTION_STRING 和 AZURE_STORAGE_CONTAINER_GENERATED"
         )
 
-    blob_service = BlobServiceClient.from_connection_string(AZURE_STORAGE_CONNECTION_STRING)
+    blob_service = BlobServiceClient.from_connection_string(
+        AZURE_STORAGE_CONNECTION_STRING, connection_timeout=15, read_timeout=120
+    )
     container_client = blob_service.get_container_client(AZURE_STORAGE_CONTAINER_GENERATED)
     if not container_client.exists():
         container_client.create_container()
 
-    blob_filename = _build_blob_filename(prompt, prefix="gen")
+    blob_filename = _build_blob_filename(prompt, prefix="gen").removesuffix(".png") + "." + output_format
     blob_name = f"generated/{datetime.utcnow().strftime('%Y%m%d')}/{blob_filename}"
     blob_client = container_client.get_blob_client(blob_name)
     blob_client.upload_blob(
         image_bytes,
         overwrite=True,
-        content_settings=ContentSettings(content_type="image/png"),
+        content_settings=ContentSettings(
+            content_type=OUTPUT_TYPES[output_format],
+            content_disposition="attachment" if output_format == "svg" else None,
+        ),
     )
 
     account_info = _extract_from_connection_string(AZURE_STORAGE_CONNECTION_STRING)
@@ -173,7 +183,9 @@ def _upload_reference_to_blob(image_bytes: bytes, prompt: str, index: int):
             "请配置 AZURE_STORAGE_CONNECTION_STRING 和 AZURE_STORAGE_CONTAINER_REFERENCE"
         )
 
-    blob_service = BlobServiceClient.from_connection_string(AZURE_STORAGE_CONNECTION_STRING)
+    blob_service = BlobServiceClient.from_connection_string(
+        AZURE_STORAGE_CONNECTION_STRING, connection_timeout=15, read_timeout=120
+    )
     container_client = blob_service.get_container_client(AZURE_STORAGE_CONTAINER_REFERENCE)
     if not container_client.exists():
         container_client.create_container()
@@ -227,13 +239,91 @@ def _normalize_to_png_bytes(image_bytes: bytes) -> bytes:
         raise ValueError("上传图片为空")
 
     try:
-        with Image.open(io.BytesIO(image_bytes)) as img:
-            converted = img.convert("RGB")
-            output = io.BytesIO()
-            converted.save(output, format="PNG")
+        with Image.open(io.BytesIO(image_bytes)) as img, io.BytesIO() as output:
+            ImageOps.exif_transpose(img, in_place=True)
+            with img.convert("RGB") as converted:
+                converted.save(output, format="PNG")
             return output.getvalue()
-    except Exception as exc:
-        raise ValueError(f"图片解析失败，请上传有效图片文件: {exc}") from exc
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise ValueError("图片解析失败，请上传有效图片文件") from exc
+
+
+def _edit_layer(file, kind, first_image):
+    """校验并重新编码与第一张参考图对齐的透明编辑层。"""
+    limit = 4 * 1024 * 1024 - 1 if kind == "mask" else MAX_IMAGE_BYTES
+    raw = file.read(limit + 1)
+    if file.mimetype != "image/png" or not raw or len(raw) > limit:
+        raise ValueError("请上传透明 PNG，蒙版须小于 4 MB，标注层最多 10 MB")
+    try:
+        with Image.open(io.BytesIO(raw), formats=["PNG"]) as layer, \
+                Image.open(io.BytesIO(first_image)) as source, io.BytesIO() as output:
+            ImageOps.exif_transpose(layer, in_place=True)
+            if layer.size != source.size or layer.width * layer.height > 16777216:
+                raise ValueError("编辑层须与第一张参考图同尺寸，且不超过 16777216 像素")
+            with layer.convert("RGBA") as rgba:
+                if rgba.getextrema()[3][0] != 0:
+                    raise ValueError("编辑层必须包含完全透明的区域")
+                rgba.save(output, format="PNG")
+            if output.tell() > limit:
+                raise ValueError("编辑层转换后过大，请降低分辨率")
+            return (f"{kind}.png", output.getvalue(), "image/png")
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise ValueError("无法解析编辑层 PNG") from exc
+
+
+def _image_options(data):
+    """统一校验 JSON 和 multipart 参数，只向模型发送允许的组合。"""
+    def integer(key, default, minimum, maximum):
+        raw = data.get(key, default)
+        if not re.fullmatch(r"[0-9]{1,4}", str(raw)) or not minimum <= int(raw) <= maximum:
+            raise ValueError(f"{key} 必须是 {minimum}–{maximum} 的整数")
+        return int(raw)
+
+    options = {"n": integer("n", 1, 1, 10)}
+    for key, values in {
+        "quality": ("low", "medium", "high", "xhigh", "max", "auto"),
+        "output_format": tuple(OUTPUT_TYPES),
+        "background": ("auto", "transparent", "opaque"),
+        "complexity": ("low", "medium", "high"),
+        "moderation": ("auto", "low"),
+    }.items():
+        if key not in data and key not in ("quality", "output_format"):
+            continue
+        value = data.get(key, values[0])
+        if value not in values:
+            raise ValueError(f"不支持的 {key}，可选：{', '.join(values)}")
+        options[key] = value
+
+    fmt = options["output_format"]
+    size = data.get("size", "auto" if fmt == "gif" else "1024x1024")
+    if size != "auto":
+        if not isinstance(size, str) or not re.fullmatch(r"[1-9]\d{0,3}x[1-9]\d{0,3}", size):
+            raise ValueError("尺寸格式应为 宽x高 或 auto")
+        w, h = map(int, size.split("x"))
+        if w % 16 or h % 16 or max(w, h) > 3840 or max(w, h) > 3 * min(w, h):
+            raise ValueError("宽高须为 16 的倍数，最长边 3840，长短边比不超过 3:1")
+        if fmt != "gif" and not 655360 <= w * h <= 8294400:
+            raise ValueError("静态图片总像素须在 655360–8294400 之间")
+    options["size"] = size
+    if fmt in ("jpeg", "gif") and options.get("background") == "transparent":
+        raise ValueError("透明背景请选择 PNG、WebP 或 SVG")
+    if "output_compression" in data:
+        if fmt not in ("jpeg", "webp"):
+            raise ValueError("只有 JPEG 和 WebP 支持压缩参数")
+        options["output_compression"] = integer("output_compression", 100, 0, 100)
+    if fmt == "gif":
+        options["frame_count"] = integer("frame_count", 9, 2, 16)
+        options["frame_duration_ms"] = integer("frame_duration_ms", 200, 20, 2000)
+    elif "frame_count" in data or "frame_duration_ms" in data:
+        raise ValueError("只有 GIF 支持设置动画帧")
+    if fmt == "svg" and options["n"] != 1:
+        raise ValueError("SVG 每次只能生成一张")
+    previews = integer("partial_images", 0, 0, 3)
+    if previews:
+        if fmt in ("gif", "svg") or options["n"] != 1:
+            raise ValueError("渐进预览仅支持单张 PNG、JPEG 或 WebP")
+        options.update(stream=True, partial_images=previews)
+    return options
 
 
 def _build_image_files_for_edit(image_bytes_list):
@@ -269,22 +359,20 @@ def _format_bad_request_error(err: BadRequestError) -> str:
             f"{suffix}"
         )
 
-    return f"图片处理失败: {message}"
+    return "Azure 拒绝了请求，请检查模型权限、参数组合或减少张数和尺寸。"
 
 
-def _generate_with_uploaded_images(prompt, size, quality, image_bytes_list):
+def _generate_with_uploaded_images(prompt, options, image_bytes_list):
     if not image_bytes_list:
         try:
             return client.images.generate(
                 model=DEPLOYMENT,
                 prompt=prompt,
-                n=1,
-                size=size,
-                quality=quality,
+                **options,
             )
         except BadRequestError as err:
-            logger.error(f"images.generate BadRequest: {err}")
-            raise RuntimeError(_format_bad_request_error(err)) from err
+            logger.warning("images.generate rejected: %s", err.code)
+            raise ImageRequestError(_format_bad_request_error(err)) from err
 
     retries = 3
     delay_seconds = 2
@@ -297,17 +385,16 @@ def _generate_with_uploaded_images(prompt, size, quality, image_bytes_list):
                 model=DEPLOYMENT,
                 image=image_arg,
                 prompt=prompt,
-                n=1,
-                size=size,
+                **options,
             )
         except RateLimitError as err:
             last_error = err
             if attempt == retries:
-                raise RuntimeError("服务当前较忙，请稍后重试。") from err
+                raise ImageRequestError("服务当前较忙，请稍后重试。") from err
             time.sleep(delay_seconds * attempt)
         except BadRequestError as err:
-            logger.error(f"images.edit BadRequest: {err}")
-            raise RuntimeError(_format_bad_request_error(err)) from err
+            logger.warning("images.edit rejected: %s", err.code)
+            raise ImageRequestError(_format_bad_request_error(err)) from err
         finally:
             for image_file in image_files:
                 image_file.close()
@@ -445,21 +532,41 @@ _tasks = {}
 _tasks_lock = threading.Lock()
 
 
-def _run_generate_task(task_id, prompt, size, quality, uploaded_image_bytes_list):
-    """Background worker that generates image and updates task store."""
+def _stream_results(task_id, stream):
+    """仅在生成期间保留最新预览，最终结果与非流式响应共用上传逻辑。"""
+    completed = []
+    with stream as events:
+        for event in events:
+            if event.type.endswith(".partial_image"):
+                with _tasks_lock:
+                    _tasks[task_id]["preview"] = f"data:image/{event.output_format};base64,{event.b64_json}"
+            elif event.type.endswith(".completed"):
+                completed.append(event)
+    return completed
+
+
+def _run_generate_task(task_id, prompt, options, uploaded_image_bytes_list):
+    """每个任务发起一次批量生成，按模型返回顺序保存图片。"""
+    images = []
     try:
-        result = _generate_with_uploaded_images(prompt, size, quality, uploaded_image_bytes_list)
-        image_bytes = _extract_image_bytes(result)
-        blob_url = _upload_to_blob(image_bytes, prompt)
-        with _tasks_lock:
-            _tasks[task_id]["status"] = "completed"
-            _tasks[task_id]["image_url"] = blob_url
-            _tasks[task_id]["image_name"] = blob_url.split("?")[0].rsplit("/", 1)[-1]
+        result = _generate_with_uploaded_images(prompt, options, uploaded_image_bytes_list)
+        items = _stream_results(task_id, result) if options.get("stream") else result.data
+        for item in items or []:
+            url = _upload_to_blob(_extract_image_bytes(item), prompt, options["output_format"])
+            images.append({"image_url": url, "image_name": url.split("?")[0].rsplit("/", 1)[-1]})
+        if len(images) != options["n"]:
+            raise ImageRequestError(f"请求 {options['n']} 张，模型实际返回 {len(images)} 张。")
+        error = None
     except Exception as exc:
-        logger.error(f"Task {task_id} failed: {exc}")
-        with _tasks_lock:
-            _tasks[task_id]["status"] = "failed"
-            _tasks[task_id]["error"] = str(exc)
+        # 线程边界必须结束任务，不能把 SDK 异常中的凭据或请求内容返回给浏览器。
+        logger.error("Task %s failed: %s", task_id, type(exc).__name__)
+        error = str(exc) if isinstance(exc, ImageRequestError) else "生成或保存图片失败，请稍后重试。"
+    with _tasks_lock:
+        task = _tasks[task_id]
+        task.pop("preview", None)
+        task.update(status="failed" if error else "completed", images=images, error=error)
+        if images:
+            task.update(images[0])
 
 
 @app.route("/api/generate", methods=["POST"])
@@ -467,29 +574,25 @@ def generate_image():
 
     is_multipart = (request.content_type or "").startswith("multipart/form-data")
     if is_multipart:
-        getf = lambda k, d=None: (request.form.get(k, d) or d)
+        data = request.form
     else:
         data = request.get_json()
-        if not data:
+        if not isinstance(data, dict) or not data:
             return jsonify({"error": "请求格式错误"}), 400
-        getf = lambda k, d=None: (data.get(k, d) or d)
 
-    if not is_request_authorized(getf):
+    if not is_request_authorized(data.get):
         return jsonify({"error": "访问口令错误"}), 403
 
-    prompt = getf("prompt", "").strip()
-    size = getf("size", "1024x1024")
-    quality = getf("quality", "low")
-    if not prompt:
+    prompt = data.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
         return jsonify({"error": "请输入图片描述"}), 400
-
-    allowed_sizes = {"1024x1024", "1024x1536", "1536x1024"}
-    allowed_qualities = {"low", "medium", "high"}
-
-    if size not in allowed_sizes:
-        return jsonify({"error": f"不支持的尺寸，可选: {', '.join(allowed_sizes)}"}), 400
-    if quality not in allowed_qualities:
-        return jsonify({"error": f"不支持的质量，可选: {', '.join(allowed_qualities)}"}), 400
+    prompt = prompt.strip()
+    if len(prompt) > 32000:
+        return jsonify({"error": "描述最多 32000 个字符"}), 400
+    try:
+        options = _image_options(data)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
     uploaded_image_bytes_list = []
     reference_url = None
@@ -519,9 +622,25 @@ def generate_image():
                 return jsonify({"error": str(ve)}), 400
             uploaded_image_bytes_list.append(normalized)
 
-        for index, img_bytes in enumerate(uploaded_image_bytes_list, start=1):
-            ref_url = _upload_reference_to_blob(img_bytes, prompt, index)
-            reference_urls.append(ref_url)
+        layers = [(key, file) for key in ("mask", "markup") for file in request.files.getlist(key)]
+        if layers:
+            if len(layers) != 1 or not uploaded_image_bytes_list:
+                return jsonify({"error": "请选择参考图，并仅提供一个蒙版或标注层"}), 400
+            kind, file = layers[0]
+            if kind == "mask" and options["output_format"] == "gif":
+                return jsonify({"error": "GIF 不支持蒙版"}), 400
+            try:
+                options[kind] = _edit_layer(file, kind, uploaded_image_bytes_list[0])
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+
+        try:
+            for index, img_bytes in enumerate(uploaded_image_bytes_list, start=1):
+                ref_url = _upload_reference_to_blob(img_bytes, prompt, index)
+                reference_urls.append(ref_url)
+        except (AzureError, RuntimeError, ValueError) as exc:
+            logger.error("Reference upload failed: %s", type(exc).__name__)
+            return jsonify({"error": "参考图保存失败，请稍后重试"}), 502
         if reference_urls:
             reference_url = reference_urls[0]
 
@@ -532,6 +651,7 @@ def generate_image():
             "reference_url": reference_url,
             "reference_urls": reference_urls or None,
             "input_image_count": len(uploaded_image_bytes_list),
+            "images": [],
             "image_url": None,
             "image_name": None,
             "error": None,
@@ -539,7 +659,7 @@ def generate_image():
 
     thread = threading.Thread(
         target=_run_generate_task,
-        args=(task_id, prompt, size, quality, uploaded_image_bytes_list),
+        args=(task_id, prompt, options, uploaded_image_bytes_list),
         daemon=True,
     )
     thread.start()
@@ -550,7 +670,7 @@ def generate_image():
 @app.route("/api/task/<task_id>", methods=["GET"])
 def get_task_status(task_id):
     with _tasks_lock:
-        task = _tasks.get(task_id)
+        task = _tasks.get(task_id, {}).copy()
     if not task:
         return jsonify({"error": "任务不存在"}), 404
     return jsonify({"task_id": task_id, **task})

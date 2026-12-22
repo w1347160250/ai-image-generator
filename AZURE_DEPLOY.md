@@ -21,7 +21,7 @@ export AZURE_OPENAI_API_KEY="<YOUR_AZURE_OPENAI_KEY>"
 # export LOCATION="eastasia"
 # export APP_NAME="ai-image-gen-prod-001"
 # export AZURE_OPENAI_ENDPOINT="https://<your-resource>.openai.azure.com/openai/v1"
-# export AZURE_OPENAI_DEPLOYMENT="gpt-image-2"
+# export AZURE_OPENAI_DEPLOYMENT="gpt-image-2.6-flare"
 ./deploy_azure_appservice.sh
 ```
 
@@ -34,6 +34,29 @@ After deployment, open:
 - Home page loads
 - Enter prompt and click generate
 - Image appears and can be downloaded
+- Request two images and check that both remain downloadable after reload.
+
+### GPT Image 2.6 Flare
+
+Use the **deployment name** configured in Azure, not necessarily the model ID.
+Install the updated backend requirements and use the `/openai/v1` endpoint.
+No new app settings are required. See the [Azure generation](https://learn.microsoft.com/en-us/azure/foundry/reference/rest/images-create-image),
+[edit](https://learn.microsoft.com/en-us/azure/foundry/reference/rest/images-create-image-edit-multipart-images-create-image-edit-json)
+and [OpenAI image guides](https://developers.openai.com/api/docs/guides/image-generation).
+
+`POST /api/generate` accepts `n` (1–10, default 1), `size`, `quality`, `complexity`,
+`background`, `moderation` and `output_format`. Use `output_compression` only for
+JPEG/WebP. For edits, send up to 8 `images` (10 MB each) and optionally one
+transparent PNG `mask` or `markup` matching the first image as multipart data.
+GIF uses `frame_count` and `frame_duration_ms`, not masks. SVG uses `n=1`
+and the default SVG author. GIF, SVG and advanced settings depend on Azure
+access and pixel quotas. Start with low quality and one output to limit costs.
+
+`GET /api/task/<task_id>` returns `images` in order (each has `image_url`
+and `image_name`); the original top-level fields describe the first image.
+Check `status` and `error` even when some images were saved. For one PNG,
+JPEG or WebP, `partial_images` (1–3) requests billable previews. The latest
+`preview` data URL is only available while processing. Tasks remain in-process.
 
 ## 4) Update deployment (same app)
 

@@ -1,7 +1,47 @@
 const API_BASE = "";
 const GENERATION_STATE_KEY = "aiImageGenerationState";
 
-let currentImageUrl = null;
+const optionsForm = document.getElementById("options");
+const count = document.getElementById("n");
+const size = document.getElementById("size");
+const outputFormat = document.getElementById("outputFormat");
+const layerKind = document.getElementById("layerKind");
+const layer = document.getElementById("layer");
+const partialPreview = document.getElementById("partialPreview");
+
+for (let i = 1; i <= 10; i++) count.add(new Option(`${i} 张`, String(i)));
+
+function toggleGroup(id, visible) {
+    const group = document.getElementById(id);
+    group.classList.toggle("hidden", !visible);
+    group.querySelectorAll("input").forEach((input) => { input.disabled = !visible; });
+}
+
+function updateOptions(event) {
+    const format = outputFormat.value;
+    const gif = format === "gif";
+    const svg = format === "svg";
+    if (svg) count.value = "1";
+    count.disabled = svg;
+    size.querySelector('[value="512x512"]').disabled = !gif;
+    if (gif && event?.target === outputFormat) size.value = "512x512";
+    if (!gif && size.value === "512x512") size.value = "1024x1024";
+    const background = document.getElementById("background");
+    const noAlpha = gif || format === "jpeg";
+    background.querySelector('[value="transparent"]').disabled = noAlpha;
+    if (noAlpha && background.value === "transparent") background.value = "auto";
+    document.getElementById("partial").disabled = gif || svg || count.value !== "1";
+    layerKind.querySelector('[value="mask"]').disabled = gif;
+    toggleGroup("customGroup", size.value === "custom");
+    toggleGroup("compressionGroup", format === "jpeg" || format === "webp");
+    toggleGroup("gifGroup", gif);
+    toggleGroup("layerGroup", Boolean(layerKind.value));
+}
+
+optionsForm.addEventListener("change", updateOptions);
+optionsForm.addEventListener("submit", (event) => event.preventDefault());
+layerKind.addEventListener("change", updateOptions);
+updateOptions();
 let selectedFiles = [];
 let isMicrosoftAuthenticated = false;
 let activePollingTaskId = null;
@@ -34,11 +74,26 @@ function clearGenerationState() {
     }
 }
 
-function showGeneratedImage(imageUrl) {
-    currentImageUrl = imageUrl;
-    document.getElementById("resultImage").src = imageUrl;
+function showGeneratedImages(images, error = null) {
+    const grid = document.getElementById("resultArea");
+    grid.replaceChildren();
+    images.forEach(({ image_url: url, image_name: name }, index) => {
+        const card = document.createElement("div");
+        const img = document.createElement("img");
+        img.src = url;
+        img.alt = `生成结果 ${index + 1}`;
+        img.onerror = () => showError("图片加载失败，链接可能已过期。");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "download-btn";
+        button.textContent = `下载图片 ${index + 1}`;
+        button.onclick = () => downloadImage(url, name || `ai-image-${index + 1}.png`);
+        card.append(img, button);
+        grid.append(card);
+    });
     showResult();
-    saveGenerationState({ imageUrl });
+    if (error) showError(error);
+    saveGenerationState({ images, error });
 }
 
 async function loadAuthStatus() {
@@ -107,6 +162,8 @@ async function logoutMicrosoft() {
 }
 
 async function generateImage() {
+    const btn = document.getElementById("generateBtn");
+    if (btn.disabled || !optionsForm.reportValidity()) return;
     const accessCode = document.getElementById("accessCode").value.trim();
     const prompt = document.getElementById("prompt").value.trim();
     if (!isMicrosoftAuthenticated && !accessCode) {
@@ -118,9 +175,19 @@ async function generateImage() {
         return;
     }
 
-    const size = document.getElementById("size").value;
-    const quality = document.getElementById("quality").value;
-    const btn = document.getElementById("generateBtn");
+    if (layerKind.value && !layer.files.length) {
+        showError("请上传对应的透明 PNG 编辑层");
+        return;
+    }
+    if (layerKind.value === "mask" && outputFormat.value === "gif") {
+        showError("GIF 不支持蒙版，请更改编辑方式或输出格式");
+        return;
+    }
+    const fields = new FormData(optionsForm);
+    fields.set("prompt", prompt);
+    if (accessCode) fields.set("access_code", accessCode);
+    if (!fields.get("complexity")) fields.delete("complexity");
+    if (size.value === "custom") fields.set("size", document.getElementById("customSize").value.trim());
 
     hideError();
     hideResult();
@@ -135,16 +202,12 @@ async function generateImage() {
         };
 
         if (selectedFiles.length > 0) {
-            const formData = new FormData();
-            if (accessCode) formData.append("access_code", accessCode);
-            formData.append("prompt", prompt);
-            formData.append("size", size);
-            formData.append("quality", quality);
-            selectedFiles.forEach((file) => formData.append("images", file));
-            requestOptions.body = formData;
+            selectedFiles.forEach((file) => fields.append("images", file));
+            if (layerKind.value) fields.append(layerKind.value, layer.files[0]);
+            requestOptions.body = fields;
         } else {
             requestOptions.headers = { "Content-Type": "application/json" };
-            requestOptions.body = JSON.stringify({ access_code: accessCode, prompt, size, quality });
+            requestOptions.body = JSON.stringify(Object.fromEntries(fields));
         }
 
         const resp = await fetch(`${API_BASE}/api/generate`, requestOptions);
@@ -165,7 +228,9 @@ async function generateImage() {
             saveGenerationState({ taskId: data.task_id });
             await resumeTask(data.task_id);
         } else if (data.image_url) {
-            showGeneratedImage(data.image_url);
+            showGeneratedImages(data.images?.length ? data.images : [data]);
+        } else {
+            throw new Error("服务器未返回任务或图片");
         }
     } catch (err) {
         showError(err.message);
@@ -183,6 +248,11 @@ function handleImageSelected(event) {
         return;
     }
 
+    if (files.length > 8 || files.some((file) => file.size > 10 * 1024 * 1024)) {
+        showError("最多上传 8 张参考图，单张不能超过 10 MB");
+        clearSelectedImage();
+        return;
+    }
     const invalid = files.find((file) => !file.type.startsWith("image/"));
     if (invalid) {
         showError("仅支持上传图片文件");
@@ -191,17 +261,21 @@ function handleImageSelected(event) {
     }
 
     selectedFiles = files;
+    layer.value = "";
     const grid = document.getElementById("previewGrid");
-    grid.innerHTML = "";
+    grid.replaceChildren();
 
     selectedFiles.forEach((file, index) => {
+        const item = document.createElement("div");
+        item.className = "preview-item";
+        const img = document.createElement("img");
+        img.alt = `参考图 ${index + 1}`;
+        const label = document.createElement("span");
+        label.textContent = `${index + 1}. ${file.name}`;
+        item.append(img, label);
+        grid.appendChild(item);
         const reader = new FileReader();
-        reader.onload = () => {
-            const item = document.createElement("div");
-            item.className = "preview-item";
-            item.innerHTML = `<img src="${reader.result}" alt="参考图 ${index + 1}"><span>${file.name}</span>`;
-            grid.appendChild(item);
-        };
+        reader.onload = () => { img.src = reader.result; };
         reader.readAsDataURL(file);
     });
 
@@ -210,25 +284,28 @@ function handleImageSelected(event) {
 
 function clearSelectedImage() {
     selectedFiles = [];
+    layerKind.value = "";
+    layer.value = "";
+    updateOptions();
     document.getElementById("imageInput").value = "";
     document.getElementById("previewGrid").innerHTML = "";
     document.getElementById("previewArea").classList.add("hidden");
 }
 
-async function downloadImage() {
-    if (!currentImageUrl) return;
+async function downloadImage(url, name) {
     try {
-        const resp = await fetch(currentImageUrl);
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error("下载失败");
         const blob = await resp.blob();
         const blobUrl = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = blobUrl;
-        const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-        link.download = `ai-image-${ts}.png`;
+        link.download = name;
         link.click();
         URL.revokeObjectURL(blobUrl);
     } catch (err) {
-        window.open(currentImageUrl, "_blank");
+        showError("直接下载失败，请在新窗口中保存图片或检查链接是否过期。");
+        window.open(url, "_blank", "noopener,noreferrer");
     }
 }
 
@@ -236,6 +313,8 @@ function showLoading() {
     document.getElementById("loading").classList.remove("hidden");
 }
 function hideLoading() {
+    partialPreview.classList.add("hidden");
+    partialPreview.removeAttribute("src");
     document.getElementById("loading").classList.add("hidden");
 }
 function showError(msg) {
@@ -277,6 +356,10 @@ async function pollTask(taskId) {
             if (task.status === "completed" || task.status === "failed") {
                 return task;
             }
+            if (task.preview) {
+                partialPreview.src = task.preview;
+                partialPreview.classList.remove("hidden");
+            }
             const elapsed = (i + 1) * 5;
             document.querySelector("#loading p").textContent = `AI 正在生成图片，已等待 ${elapsed} 秒...`;
         } catch (err) {
@@ -299,8 +382,8 @@ async function resumeTask(taskId) {
 
     try {
         const result = await pollTask(taskId);
-        if (result.status === "completed" && result.image_url) {
-            showGeneratedImage(result.image_url);
+        if (result.images?.length || result.image_url) {
+            showGeneratedImages(result.images?.length ? result.images : [result], result.error);
         } else {
             clearGenerationState();
             showError(result.error || "生成失败，请重试。");
@@ -317,8 +400,10 @@ function restoreGenerationState() {
     const state = loadGenerationState();
     if (!state) return;
 
-    if (state.imageUrl) {
-        showGeneratedImage(state.imageUrl);
+    if (state.images?.length) {
+        showGeneratedImages(state.images, state.error);
+    } else if (state.imageUrl) {
+        showGeneratedImages([{ image_url: state.imageUrl }]);
     } else if (state.taskId) {
         resumeTask(state.taskId);
     }
