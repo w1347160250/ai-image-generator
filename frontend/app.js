@@ -24,10 +24,29 @@ function hideError() {
     visible("error", false);
 }
 
+function isConnectionError(error) {
+    return error instanceof TypeError || ["TimeoutError", "AbortError", "NetworkError"].includes(error.name)
+        || [408, 502, 503, 504].includes(error.status);
+}
+
+async function retryRead(read, delays, retryNotFound = false) {
+    for (const delay of delays) {
+        try {
+            return await read();
+        } catch (error) {
+            if (!isConnectionError(error) && !(retryNotFound && error.status === 404)) throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    return read();
+}
+
 async function api(path, init = {}) {
     const response = await fetch(path, { credentials: "same-origin", cache: "no-store", ...init });
     if (!response.headers.get("content-type")?.includes("application/json")) {
-        throw new Error(`服务器响应异常（${response.status}），请稍后重试`);
+        const error = new Error(`服务器响应异常（${response.status}），请稍后重试`);
+        error.status = response.status;
+        throw error;
     }
     const data = await response.json();
     if (!response.ok) {
@@ -359,12 +378,27 @@ async function refineImage(file) {
     submitGeneration(fields);
 }
 
-async function reuseImage(url, name, refine = false) {
+async function readOriginal(url) {
+    const response = await fetch(url, { credentials: "same-origin", signal: AbortSignal.timeout(60000) });
+    if (!response.ok) {
+        const error = new Error(response.status === 404
+            ? "原图不存在或链接已过期，请重新上传图片" : "无法读取原图，请稍后重试");
+        error.status = response.status;
+        throw error;
+    }
+    const blob = await response.blob();
+    if (!blob.size || !blob.type.startsWith("image/")) throw new Error("原图内容无效，请重新上传图片");
+    return blob;
+}
+
+async function reuseImage(url, name, action, refine = false) {
     if (refine && !confirm("将只用这张图作为参考，重新生成 1 张精细版。细节可能改变，会产生新的生成费用。继续？")) return;
+    const label = action.textContent;
+    action.disabled = true;
+    action.textContent = "读取中…";
+    hideError();
     try {
-        const response = await fetch(url, { credentials: "same-origin", signal: AbortSignal.timeout(60000) });
-        if (!response.ok) throw new Error("无法读取原图，请重新下载后上传");
-        const blob = await response.blob();
+        const blob = await retryRead(() => readOriginal(url), [1000]);
         const file = new File([blob], name, { type: blob.type });
         if (refine) {
             if (file.size > 10 * 1024 * 1024) return showError("原图超过 10 MB，请压缩后作为参考图上传");
@@ -374,7 +408,11 @@ async function reuseImage(url, name, refine = false) {
         addFiles([file]);
         $("dropZone").scrollIntoView({ block: "center" });
     } catch (error) {
-        showError(error instanceof DOMException ? "读取原图失败，请重试" : error.message);
+        if (isConnectionError(error)) showError("原图读取中断，请检查网络后重试，或下载原图后上传。");
+        else showError(error instanceof DOMException ? "读取原图失败，请重试" : error.message);
+    } finally {
+        action.disabled = false;
+        action.textContent = label;
     }
 }
 
@@ -416,10 +454,10 @@ function showGeneratedImages(result) {
                 image.src = `${thumb}?preview=1`;
             }
             card.append(zoom);
-            const refine = button("精细重绘", () => reuseImage(url, name, true));
+            const refine = button("精细重绘", (event) => reuseImage(url, name, event.currentTarget, true));
             refine.className = "refine";
             refine.disabled = $("fine").disabled;
-            actions.append(refine, button("继续编辑", () => reuseImage(url, name)));
+            actions.append(refine, button("继续编辑", (event) => reuseImage(url, name, event.currentTarget)));
         }
         card.append(actions);
         grid.append(card);
@@ -487,9 +525,9 @@ async function run(start, submit) {
         await pollTask(state);
     } catch (error) {
         repeatRequest = previousRequest;
-        showError(error.message);
         if (lastResult) showGeneratedImages(lastResult);
         else visible("empty", true);
+        showError(error.message);
     } finally {
         hideLoading();
         if (currentTask) $("generateText").textContent = "继续查询";
@@ -519,6 +557,20 @@ function generateImage() {
     submitGeneration(fields);
 }
 
+async function recoverSubmission(submissionId) {
+    $("stage").textContent = "提交响应中断，正在找回本次任务…";
+    if (matchMedia("(max-width: 850px)").matches) $("workspace").scrollIntoView();
+    try {
+        // The original POST may still be reaching the server when the first lookup runs.
+        return await retryRead(() => api(`/api/task/by-submission/${submissionId}`, {
+            signal: AbortSignal.timeout(4000),
+        }), [800, 2000], true);
+    } catch (error) {
+        if (!isConnectionError(error) && error.status !== 404) throw error;
+        throw new Error("未能确认本次任务是否已提交。为避免重复扣费，未自动重发，请检查网络后稍候手动重试。");
+    }
+}
+
 function submitGeneration(fields) {
     if ($("generateBtn").disabled) return;
     const code = $("accessCode").value.trim();
@@ -533,7 +585,10 @@ function submitGeneration(fields) {
     const body = new FormData();
     fields.forEach((value, key) => body.append(key, value));
     if (!authenticated) body.set("access_code", code);
-    const init = { method: "POST" };
+    const submissionId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        (byte) => byte.toString(16).padStart(2, "0")).join("");
+    body.set("submission_id", submissionId);
+    const init = { method: "POST", signal: AbortSignal.timeout(body.has("images") ? 180000 : 30000) };
     if (body.has("images")) {
         init.body = body;
     } else {
@@ -542,16 +597,20 @@ function submitGeneration(fields) {
     }
     const startedAt = Date.now();
     run(startedAt, async () => {
+        let data;
         try {
-            const data = await api("/api/generate", init);
-            if (!data.task_id) throw new Error("服务器未返回任务");
-            repeatRequest = { taskId: data.task_id, fields };
-            return { taskId: data.task_id, startedAt, summary };
+            data = await api("/api/generate", init);
         } catch (error) {
-            if (error.status !== 409 || !error.taskId) throw error;
-            showError("已有任务正在生成，已切换到该任务，未重复提交。");
-            return { taskId: error.taskId, startedAt };
+            if (error.status === 409 && error.taskId) {
+                showError("已切换到已有任务，未重复提交。");
+                return { taskId: error.taskId, startedAt };
+            }
+            if (!isConnectionError(error) && !(error instanceof SyntaxError) && error.status !== 202) throw error;
         }
+        if (!data?.task_id) data = await recoverSubmission(submissionId);
+        if (!data?.task_id) throw new Error("服务器未返回任务编号，请稍后手动重试。");
+        repeatRequest = { taskId: data.task_id, fields };
+        return { taskId: data.task_id, startedAt, summary };
     });
 }
 

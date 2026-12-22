@@ -417,6 +417,14 @@ _tasks = {}
 _tasks_lock = threading.Lock()
 
 
+def _task_owner():
+    """创建与找回任务使用相同的登录身份或访客会话。"""
+    user_id = session.get("aad_user", {}).get("id")
+    if user_id:
+        return ("aad", user_id)
+    return ("guest", session.setdefault("guest_id", uuid.uuid4().hex))
+
+
 def _prune_tasks():
     """调用方持锁，只回收结束超过一天的任务。"""
     cutoff = time.monotonic() - 86400
@@ -479,7 +487,6 @@ def _run_generate_task(task_id, prompt, options, uploaded_image_bytes_list):
         task = _tasks[task_id]
         task["_finished"] = time.monotonic()
         task["elapsed_seconds"] = round(task["_finished"] - task.pop("_started"))
-        task.pop("_owner")
         task.pop("stage")
         if len(paths) > 1:
             task["archive_url"] = "/api/archive/" + image_links.dumps(paths, salt="batch")
@@ -503,6 +510,12 @@ def generate_image():
 
     if not is_request_authorized(data.get):
         return jsonify({"error": "访问口令错误"}), 403
+
+    submission_id = data.get("submission_id")
+    if "submission_id" in data and (
+        not isinstance(submission_id, str) or not re.fullmatch(r"[0-9a-f]{32}", submission_id)
+    ):
+        return jsonify(error="提交编号格式错误"), 400
 
     if data.get("output_format") in ("gif", "svg", "webp"):
         return jsonify(error="WebP、GIF 和 SVG 暂未开放（coming soon），请选择 PNG 或 JPEG"), 400
@@ -554,16 +567,20 @@ def generate_image():
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
 
-    user_id = session.get("aad_user", {}).get("id")
-    owner = ("aad", user_id) if user_id else ("guest", session.setdefault("guest_id", uuid.uuid4().hex))
+    owner = _task_owner()
     task_id = uuid.uuid4().hex
     with _tasks_lock:
         _prune_tasks()
         for current_id, task in _tasks.items():
-            if task["status"] == "processing" and task.get("_owner") == owner:
+            if task.get("_owner") != owner:
+                continue
+            if submission_id and task.get("_submission_id") == submission_id:
+                return jsonify(error="该请求已提交，已返回原任务", task_id=current_id), 409
+            if task["status"] == "processing":
                 return jsonify(error="已有任务正在生成，请等待完成", task_id=current_id), 409
         _tasks[task_id] = {
             "_owner": owner,
+            "_submission_id": submission_id,
             "_started": started,
             "status": "processing",
             "stage": "references" if uploaded_image_bytes_list else "generating",
@@ -593,6 +610,18 @@ def generate_image():
         return jsonify(error="当前服务繁忙，请稍后重试"), 503
 
     return jsonify({"task_id": task_id, "status": "processing"}), 202
+
+
+@app.get("/api/task/by-submission/<submission_id>")
+def find_submitted_task(submission_id):
+    """提交响应丢失时，只找回当前用户这一次提交对应的任务编号。"""
+    owner = _task_owner()
+    with _tasks_lock:
+        _prune_tasks()
+        for task_id, task in _tasks.items():
+            if task.get("_submission_id") == submission_id and task.get("_owner") == owner:
+                return jsonify(task_id=task_id), 200, {"Cache-Control": "no-store"}
+    return jsonify(error="未找到本次提交的任务"), 404
 
 
 @app.route("/api/task/<task_id>", methods=["GET"])

@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import uuid
 import zipfile
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -190,6 +191,44 @@ def test_one_task_per_identity(batch, app_module, guest):
     assert batch.client.post("/api/generate", json=FIELDS).status_code == 202
 
 
+@pytest.mark.parametrize("guest", [False, True])
+def test_recover_only_the_submitted_task(batch, app_module, guest):
+    batch.responses.pop()
+    if guest:
+        batch.client.post("/api/auth/logout")
+        batch.client.get("/")
+    other = app_module.app.test_client()
+    if not guest:
+        with other.session_transaction() as session:
+            session["aad_user"] = {"id": "another"}
+
+    submission_id = uuid.uuid4().hex
+    path = f"/api/task/by-submission/{submission_id}"
+    fields = {**FIELDS, "submission_id": submission_id}
+    payload = {"data": {**fields, "images": png()}} if guest else {"json": fields}
+    response = batch.client.post("/api/generate", **payload)
+    assert response.status_code == 202
+    task_id = response.json["task_id"]
+    assert batch.client.get(path).json == {"task_id": task_id}
+    assert other.get(path).status_code == 404
+    assert batch.client.get(f"/api/task/by-submission/{uuid.uuid4().hex}").status_code == 404
+    assert len(batch.pending) == 1
+    batch.pending.pop()()
+    assert len(batch.requests) == 1 and submission_id.encode() not in batch.requests[0].content
+
+    assert batch.client.get(path).json == {"task_id": task_id}
+    assert other.get(path).status_code == 404
+    duplicate = batch.client.post("/api/generate", json=fields)
+    assert duplicate.status_code == 409 and duplicate.json["task_id"] == task_id
+    assert not batch.pending
+    result = batch.client.get(f"/api/task/{task_id}")
+    assert result.json["status"] == "completed"
+    assert submission_id.encode() not in result.data
+    with app_module._tasks_lock:
+        app_module._tasks[task_id]["_finished"] -= 86401
+    assert batch.client.get(path).status_code == 404
+
+
 def test_expiry_keeps_active_task(batch, app_module):
     completed = finish(batch, json={**FIELDS, "n": 2})
     running = batch.client.post("/api/generate", json=FIELDS).json
@@ -245,6 +284,7 @@ def test_missing_output_preserves_partial_results(batch):
 
 
 @pytest.mark.parametrize("options", [
+    {"submission_id": "invalid"}, {"submission_id": []},
     {"n": 0}, {"n": 11}, {"n": 1.5}, {"n": True}, {"size": "1025x1024"},
     {"size": "3840x3840"}, {"output_format": "svg", "n": 2},
     {"output_format": "jpeg", "background": "transparent"},

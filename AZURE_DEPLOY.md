@@ -85,6 +85,17 @@ transparent PNG `mask` or `markup` matching the first image as multipart data.
 WebP, GIF and SVG are marked “coming soon” and rejected before generation for all
 accounts. The UI asks for confirmation when the longest edge is 3840 or `n >= 3`.
 
+The UI adds a fresh optional `submission_id` (32 lowercase hexadecimal characters)
+to each JSON or multipart submission. If the submission response is lost, it
+only retries `GET /api/task/by-submission/<submission_id>` (up to three reads),
+never the generation request. The lookup returns just `task_id` for the same
+Microsoft user or guest session, or 404. A repeated ID from the same owner
+returns HTTP 409 with the existing task ID while that record is available.
+This uses the same process-local task store, so a restart or a different worker
+can prevent recovery. The UI then asks the user to retry manually. Reading an
+original for editing or refinement retries once on a transient error; the
+refinement submission is not repeated.
+
 `GET /api/task/<task_id>` returns `images` in order (each has `image_url`
 and `image_name`); the original top-level fields describe the first image.
 Check `status` and `error` even when some images were saved. For one PNG or
