@@ -6,15 +6,19 @@ import re
 import uuid
 import time
 import threading
-from datetime import datetime, timedelta
+import tempfile
+import zipfile
+from contextlib import ExitStack
+from datetime import datetime, timezone
 import requests
-from flask import Flask, request, jsonify, send_from_directory, session
+from flask import Flask, Response, request, jsonify, send_file, send_from_directory, session
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 from flask_cors import CORS
 from openai import OpenAI
-from azure.storage.blob import BlobServiceClient, ContentSettings, generate_blob_sas, BlobSasPermissions
+from azure.storage.blob import BlobServiceClient, ContentSettings
 from openai import BadRequestError, RateLimitError
 from PIL import Image, ImageOps
-from azure.core.exceptions import AzureError
+from azure.core.exceptions import AzureError, ResourceExistsError, ResourceNotFoundError
 
 try:
     from backend import auth as auth_module
@@ -49,7 +53,9 @@ app = Flask(__name__, static_folder="../frontend", static_url_path="")
 CORS(app)
 
 # 口令配置（可用环境变量管理）
-ACCESS_CODE = os.environ.get("ACCESS_CODE", "ai2026")
+ACCESS_CODE = os.environ.get("ACCESS_CODE", "").strip()
+if not ACCESS_CODE:
+    logger.warning("未配置 ACCESS_CODE，访问口令登录不可用")
 
 missing_settings = []
 if not ENDPOINT:
@@ -65,6 +71,7 @@ if missing_settings:
     )
 
 app.secret_key = SESSION_SECRET
+image_links = URLSafeTimedSerializer(SESSION_SECRET, salt="image-download")
 app.register_blueprint(auth_module.auth_bp)
 
 client = OpenAI(
@@ -76,6 +83,7 @@ client = OpenAI(
 
 MAX_UPLOAD_IMAGES = 8
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+BASIC_SIZES = {"1024x1024", "1024x1536", "1536x1024", "1536x864", "864x1536"}
 OUTPUT_TYPES = {
     "png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp",
     "gif": "image/gif", "svg": "image/svg+xml",
@@ -95,13 +103,114 @@ def is_request_authorized(getf) -> bool:
     return bool(access_code) and access_code == ACCESS_CODE
 
 
-def _extract_from_connection_string(connection_string: str):
-    parts = {}
-    for item in connection_string.split(";"):
-        if "=" in item:
-            k, v = item.split("=", 1)
-            parts[k] = v
-    return parts
+def _image_link(blob_name):
+    """站内签名链接不依赖进程内任务，重启后仍可下载。"""
+    return "/api/images/" + image_links.dumps(blob_name)
+
+
+def _storage():
+    if not AZURE_STORAGE_CONNECTION_STRING:
+        raise ValueError("未配置图片存储")
+    return BlobServiceClient.from_connection_string(
+        AZURE_STORAGE_CONNECTION_STRING, connection_timeout=15, read_timeout=120,
+        max_single_get_size=1024 * 1024,
+    )
+
+
+def _save_image(content, path, reference=False):
+    """参考图、原图和预览共用上传逻辑。"""
+    container = AZURE_STORAGE_CONTAINER_REFERENCE if reference else AZURE_STORAGE_CONTAINER_GENERATED
+    if not container:
+        raise ValueError("未配置图片容器")
+    with _storage() as storage:
+        bucket = storage.get_container_client(container)
+        blob = bucket.get_blob_client(path)
+        settings = ContentSettings(content_type=OUTPUT_TYPES[path.rsplit(".", 1)[1]])
+        try:
+            blob.upload_blob(content, timeout=120, content_settings=settings)
+        except ResourceNotFoundError:
+            try:
+                bucket.create_container(timeout=30)
+            except ResourceExistsError:
+                logger.info("图片容器已由其他请求创建")
+            blob.upload_blob(content, timeout=120, content_settings=settings)
+    return _image_link(path)
+
+
+def _thumbnail(content, path):
+    """缩略图失败不影响已保存的原图。"""
+    try:
+        with io.BytesIO(content) as source, Image.open(source) as image, io.BytesIO() as buf:
+            image.thumbnail((640, 640))
+            image.save(buf, "WEBP", quality=78, method=2)
+            return _save_image(buf.getvalue(), path)
+    except (AzureError, OSError, ValueError, KeyError, Image.DecompressionBombError) as exc:
+        logger.warning("Thumbnail unavailable: %s", type(exc).__name__)
+        return None
+
+
+@app.get("/api/archive/<token>")
+def download_archive(token):
+    """按签名清单逐张写临时 ZIP，不在内存中拼接所有原图。"""
+    try:
+        paths = image_links.loads(token, salt="batch", max_age=30 * 86400)
+    except BadSignature:
+        return jsonify(error="打包链接无效或已过期"), 404
+    with ExitStack() as resources:
+        try:
+            archive = resources.enter_context(tempfile.TemporaryFile())
+            with _storage() as storage, zipfile.ZipFile(archive, "w") as bundle:
+                for path in paths:
+                    blob = storage.get_blob_client(AZURE_STORAGE_CONTAINER_GENERATED, path)
+                    with bundle.open(path.rsplit("/", 1)[-1], "w") as target:
+                        for chunk in blob.download_blob(timeout=60).chunks():
+                            target.write(chunk)
+            length = archive.tell()
+            archive.seek(0)
+            response = send_file(archive, as_attachment=True, download_name="AI-images.zip",
+                                 mimetype="application/zip", conditional=False)
+            response.content_length = length
+            resources.pop_all()  # 文件由 send_file 的响应迭代器关闭
+            return response
+        except (OSError, AzureError, ValueError) as exc:
+            logger.error("Archive failed: %s", type(exc).__name__)
+            return jsonify(error="打包失败，请尝试逐张下载"), 502
+
+
+@app.get("/api/images/<token>")
+def download_image(token):
+    """仅从签名指定的容器路径读取，原图默认作为附件下载。"""
+    try:
+        path = image_links.loads(token, max_age=30 * 86400)
+        reference = path.startswith("reference/")
+        if reference:
+            image_links.loads(token, max_age=7200)
+    except BadSignature:
+        return jsonify(error="图片链接无效或已过期"), 404
+
+    container = AZURE_STORAGE_CONTAINER_REFERENCE if reference else AZURE_STORAGE_CONTAINER_GENERATED
+    name = path.rsplit("/", 1)[-1]
+    fmt = name.rsplit(".", 1)[-1]
+    with ExitStack() as resources:
+        try:
+            storage = resources.enter_context(_storage())
+            blob = storage.get_blob_client(container, path)
+            download = blob.download_blob(timeout=60)
+            response = Response(download.chunks(), mimetype=OUTPUT_TYPES[fmt])
+            response.content_length = download.size
+            response.call_on_close(resources.pop_all().close)
+        except ResourceNotFoundError:
+            return jsonify(error="图片不存在或已过期"), 404
+        except (AzureError, ValueError) as exc:
+            logger.error("Image download failed: %s", type(exc).__name__)
+            return jsonify(error="图片读取失败，请稍后重试"), 502
+    inline = request.args.get("preview") == "1" and fmt != "svg"
+    response.headers.set("Content-Disposition", "inline" if inline else "attachment",
+                         filename=name if name.isascii() else f"ai-image.{fmt}")
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _extract_image_bytes(item):
@@ -117,121 +226,6 @@ def _extract_image_bytes(item):
         return resp.content
 
     raise RuntimeError("模型未返回 b64_json 或 url")
-
-
-def _build_prompt_slug(prompt: str, fallback: str = "image") -> str:
-    normalized = (prompt or "").strip().lower()
-    normalized = re.sub(r"\s+", "-", normalized)
-    normalized = re.sub(r"[^0-9a-z\u4e00-\u9fff_-]", "", normalized)
-    normalized = normalized.strip("-_")
-    return (normalized[:24] or fallback)
-
-
-def _build_blob_filename(prompt: str, prefix: str, index: int | None = None) -> str:
-    prompt_slug = _build_prompt_slug(prompt, fallback=prefix)
-    timestamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
-    short_id = uuid.uuid4().hex[:8]
-    index_part = f"-{index}" if index is not None else ""
-    return f"{prefix}-{prompt_slug}{index_part}-{timestamp}-{short_id}.png"
-
-
-def _upload_to_blob(image_bytes: bytes, prompt: str, output_format: str = "png"):
-    if not AZURE_STORAGE_CONNECTION_STRING or not AZURE_STORAGE_CONTAINER_GENERATED:
-        raise RuntimeError(
-            "请配置 AZURE_STORAGE_CONNECTION_STRING 和 AZURE_STORAGE_CONTAINER_GENERATED"
-        )
-
-    blob_service = BlobServiceClient.from_connection_string(
-        AZURE_STORAGE_CONNECTION_STRING, connection_timeout=15, read_timeout=120
-    )
-    container_client = blob_service.get_container_client(AZURE_STORAGE_CONTAINER_GENERATED)
-    if not container_client.exists():
-        container_client.create_container()
-
-    blob_filename = _build_blob_filename(prompt, prefix="gen").removesuffix(".png") + "." + output_format
-    blob_name = f"generated/{datetime.utcnow().strftime('%Y%m%d')}/{blob_filename}"
-    blob_client = container_client.get_blob_client(blob_name)
-    blob_client.upload_blob(
-        image_bytes,
-        overwrite=True,
-        content_settings=ContentSettings(
-            content_type=OUTPUT_TYPES[output_format],
-            content_disposition="attachment" if output_format == "svg" else None,
-        ),
-    )
-
-    account_info = _extract_from_connection_string(AZURE_STORAGE_CONNECTION_STRING)
-    account_name = account_info.get("AccountName")
-    account_key = account_info.get("AccountKey")
-
-    if account_name and account_key:
-        sas = generate_blob_sas(
-            account_name=account_name,
-            container_name=AZURE_STORAGE_CONTAINER_GENERATED,
-            blob_name=blob_name,
-            account_key=account_key,
-            permission=BlobSasPermissions(read=True),
-            expiry=datetime.utcnow() + timedelta(days=30),
-        )
-        return f"{blob_client.url}?{sas}"
-
-    return blob_client.url
-
-
-def _upload_reference_to_blob(image_bytes: bytes, prompt: str, index: int):
-    if not AZURE_STORAGE_CONNECTION_STRING or not AZURE_STORAGE_CONTAINER_REFERENCE:
-        raise RuntimeError(
-            "请配置 AZURE_STORAGE_CONNECTION_STRING 和 AZURE_STORAGE_CONTAINER_REFERENCE"
-        )
-
-    blob_service = BlobServiceClient.from_connection_string(
-        AZURE_STORAGE_CONNECTION_STRING, connection_timeout=15, read_timeout=120
-    )
-    container_client = blob_service.get_container_client(AZURE_STORAGE_CONTAINER_REFERENCE)
-    if not container_client.exists():
-        container_client.create_container()
-
-    blob_filename = _build_blob_filename(prompt, prefix="ref", index=index)
-    blob_name = f"reference/{datetime.utcnow().strftime('%Y%m%d')}/{blob_filename}"
-    blob_client = container_client.get_blob_client(blob_name)
-    blob_client.upload_blob(
-        image_bytes,
-        overwrite=True,
-        content_settings=ContentSettings(content_type="image/png"),
-    )
-
-    account_info = _extract_from_connection_string(AZURE_STORAGE_CONNECTION_STRING)
-    account_name = account_info.get("AccountName")
-    account_key = account_info.get("AccountKey")
-
-    if account_name and account_key:
-        sas = generate_blob_sas(
-            account_name=account_name,
-            container_name=AZURE_STORAGE_CONTAINER_REFERENCE,
-            blob_name=blob_name,
-            account_key=account_key,
-            permission=BlobSasPermissions(read=True),
-            expiry=datetime.utcnow() + timedelta(hours=2),
-        )
-        return f"{blob_client.url}?{sas}"
-
-    return blob_client.url
-
-
-def _get_azure_resource_endpoint(raw_endpoint: str) -> str:
-    ep = raw_endpoint.strip().rstrip("/")
-    if ep.endswith("/openai/v1"):
-        return ep[: -len("/openai/v1")]
-    return ep
-
-
-def _wrap_b64_result(b64_value: str):
-    class Dummy:
-        pass
-
-    dummy = Dummy()
-    dummy.data = [type("Obj", (), {"b64_json": b64_value})()]
-    return dummy
 
 
 def _normalize_to_png_bytes(image_bytes: bytes) -> bytes:
@@ -291,7 +285,7 @@ def _image_options(data):
     }
     for key, values in {
         "quality": ("low", "medium", "high", "xhigh", "max", "auto"),
-        "output_format": tuple(OUTPUT_TYPES),
+        "output_format": ("png", "jpeg"),
         "background": ("auto", "transparent", "opaque"),
         "complexity": ("low", "medium", "high"),
         "moderation": ("auto", "low"),
@@ -304,33 +298,28 @@ def _image_options(data):
         options[key] = value
 
     fmt = options["output_format"]
-    size = data.get("size", "auto" if fmt == "gif" else "1024x1024")
+    size = data.get("size", "1024x1024")
     if size != "auto":
         if not isinstance(size, str) or not re.fullmatch(r"[1-9]\d{0,3}x[1-9]\d{0,3}", size):
             raise ValueError("尺寸格式应为 宽x高 或 auto")
         w, h = map(int, size.split("x"))
         if w % 16 or h % 16 or max(w, h) > 3840 or max(w, h) > 3 * min(w, h):
             raise ValueError("宽高须为 16 的倍数，最长边 3840，长短边比不超过 3:1")
-        if fmt != "gif" and not 655360 <= w * h <= 8294400:
+        if not 655360 <= w * h <= 8294400:
             raise ValueError("静态图片总像素须在 655360–8294400 之间")
     options["size"] = size
-    if fmt in ("jpeg", "gif") and options.get("background") == "transparent":
-        raise ValueError("透明背景请选择 PNG、WebP 或 SVG")
+    if fmt == "jpeg" and options.get("background") == "transparent":
+        raise ValueError("透明背景请选择 PNG")
     if "output_compression" in data:
-        if fmt not in ("jpeg", "webp"):
-            raise ValueError("只有 JPEG 和 WebP 支持压缩参数")
+        if fmt != "jpeg":
+            raise ValueError("只有 JPEG 支持压缩参数")
         options["output_compression"] = integer("output_compression", 100, 0, 100)
-    if fmt == "gif":
-        options["frame_count"] = integer("frame_count", 9, 2, 16)
-        options["frame_duration_ms"] = integer("frame_duration_ms", 200, 20, 2000)
-    elif "frame_count" in data or "frame_duration_ms" in data:
-        raise ValueError("只有 GIF 支持设置动画帧")
-    if fmt == "svg" and options["n"] != 1:
-        raise ValueError("SVG 每次只能生成一张")
+    if "frame_count" in data or "frame_duration_ms" in data:
+        raise ValueError("动画帧设置暂未开放")
     previews = integer("partial_images", 0, 0, 3)
     if previews:
-        if fmt in ("gif", "svg") or options["n"] != 1:
-            raise ValueError("渐进预览仅支持单张 PNG、JPEG 或 WebP")
+        if options["n"] != 1:
+            raise ValueError("渐进预览仅支持单张 PNG 或 JPEG")
         options.update(stream=True, partial_images=previews)
     return options
 
@@ -351,9 +340,11 @@ def _format_bad_request_error(err: BadRequestError) -> str:
     request_id = None
 
     if isinstance(body, dict):
-        error = body.get("error") or {}
+        error = body.get("error") or body
         code = error.get("code")
         message = error.get("message") or message
+        if error.get("param") == "output_format" and code == "invalid_value":
+            return "当前 Azure 模型或接口不支持所选输出格式，请改用 PNG 或 JPEG。"
 
     response = getattr(err, "response", None)
     if response is not None:
@@ -409,123 +400,10 @@ def _generate_with_uploaded_images(prompt, options, image_bytes_list):
     raise RuntimeError(f"图片生成失败: {last_error}")
 
 
-def _generate_with_optional_reference(prompt, size, quality, reference_bytes, reference_url=None):
-    if not reference_bytes:
-        return client.images.generate(
-            model=DEPLOYMENT,
-            prompt=prompt,
-            n=1,
-            size=size,
-            quality=quality,
-        )
-
-    if reference_url:
-        resource_endpoint = _get_azure_resource_endpoint(ENDPOINT)
-        headers = {
-            "api-key": API_KEY,
-            "Content-Type": "application/json",
-        }
-        api_versions = ["2025-04-01-preview", "2024-02-01"]
-        url_attempt_errors = []
-        payload_candidates = [
-            {
-                "prompt": prompt,
-                "size": size,
-                "quality": quality,
-                "n": 1,
-                "image_url": reference_url,
-            },
-            {
-                "prompt": prompt,
-                "size": size,
-                "quality": quality,
-                "n": 1,
-                "image": reference_url,
-            },
-        ]
-        for api_version in api_versions:
-            gen_url = (
-                f"{resource_endpoint}/openai/deployments/{DEPLOYMENT}/images/generations"
-                f"?api-version={api_version}"
-            )
-            for payload in payload_candidates:
-                resp = requests.post(gen_url, headers=headers, json=payload, timeout=60)
-                if resp.ok:
-                    body = resp.json()
-                    if body.get("data"):
-                        if body["data"][0].get("b64_json"):
-                            return _wrap_b64_result(body["data"][0]["b64_json"])
-                        if body["data"][0].get("url"):
-                            image_resp = requests.get(body["data"][0]["url"], timeout=60)
-                            if image_resp.ok:
-                                return _wrap_b64_result(base64.b64encode(image_resp.content).decode("utf-8"))
-                else:
-                    attempt_error = {
-                        "api_version": api_version,
-                        "payload_keys": list(payload.keys()),
-                        "status": resp.status_code,
-                        "response": resp.text,
-                    }
-                    url_attempt_errors.append(attempt_error)
-                    logger.warning(
-                        "URL-based generation attempt failed. "
-                        f"deployment={DEPLOYMENT}, attempt={attempt_error}"
-                    )
-        if url_attempt_errors:
-            logger.warning(
-                "All URL-based attempts failed; switching to edit fallback. "
-                f"deployment={DEPLOYMENT}, reference_url={reference_url}, attempts={url_attempt_errors}"
-            )
-
-    try:
-        return client.images.edit(
-            model=DEPLOYMENT,
-            image=reference_bytes,
-            prompt=prompt,
-            n=1,
-            size=size,
-        )
-    except Exception as sdk_error:
-        logger.warning(f"images.edit via SDK failed. deployment={DEPLOYMENT}, error={sdk_error}")
-
-    resource_endpoint = _get_azure_resource_endpoint(ENDPOINT)
-    edit_url = (
-        f"{resource_endpoint}/openai/deployments/{DEPLOYMENT}/images/edits"
-        f"?api-version=2024-02-01"
-    )
-    headers = {"api-key": API_KEY}
-    files = {
-        "image": ("reference.png", reference_bytes, "image/png"),
-    }
-    data = {
-        "prompt": prompt,
-        "size": size,
-        "n": "1",
-    }
-
-    resp = requests.post(edit_url, headers=headers, data=data, files=files, timeout=60)
-    if resp.ok:
-        body = resp.json()
-        if body.get("data") and body["data"][0].get("b64_json"):
-            return _wrap_b64_result(body["data"][0]["b64_json"])
-
-    try:
-        err_text = resp.json()
-    except Exception:
-        err_text = resp.text
-
-    logger.error(
-        "images.edit fallback failed. "
-        f"deployment={DEPLOYMENT}, status={resp.status_code}, error={err_text}"
-    )
-    raise RuntimeError(
-        "参考图生图失败：URL 参考方式和编辑方式均失败。"
-        f"（deployment={DEPLOYMENT}, status={resp.status_code}, reference_url={reference_url}）"
-    )
-
-
 @app.route("/")
 def index():
+    if "guest_id" not in session:
+        session["guest_id"] = uuid.uuid4().hex
     return send_from_directory(app.static_folder, "index.html")
 
 
@@ -538,6 +416,13 @@ def health_check():
 
 _tasks = {}
 _tasks_lock = threading.Lock()
+
+
+def _prune_tasks():
+    """调用方持锁，只回收结束超过一天的任务。"""
+    cutoff = time.monotonic() - 86400
+    for key in [key for key, task in _tasks.items() if task.get("_finished", float("inf")) < cutoff]:
+        del _tasks[key]
 
 
 def _stream_results(task_id, stream):
@@ -556,12 +441,34 @@ def _stream_results(task_id, stream):
 def _run_generate_task(task_id, prompt, options, uploaded_image_bytes_list):
     """每个任务发起一次批量生成，按模型返回顺序保存图片。"""
     images = []
+    paths = []
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    folder = f"{stamp[:8]}/{task_id}"
     try:
+        references = [
+            _save_image(content, f"reference/{folder}/ref-{index}.png", reference=True)
+            for index, content in enumerate(uploaded_image_bytes_list, 1)
+        ]
+        with _tasks_lock:
+            task = _tasks[task_id]
+            task.update(stage="generating", reference_urls=references or None,
+                        reference_url=references[0] if references else None)
+            model_name = task["model"]
         result = _generate_with_uploaded_images(prompt, options, uploaded_image_bytes_list)
         items = _stream_results(task_id, result) if options.get("stream") else result.data
-        for item in items or []:
-            url = _upload_to_blob(_extract_image_bytes(item), prompt, options["output_format"])
-            images.append({"image_url": url, "image_name": url.split("?")[0].rsplit("/", 1)[-1]})
+        with _tasks_lock:
+            task["stage"] = "saving"
+            task.pop("preview", None)
+        for index, item in enumerate(items or [], 1):
+            content = _extract_image_bytes(item)
+            name = f"AI-{model_name}-{stamp}-{index:02d}.{options['output_format']}"
+            path = f"generated/{folder}/{name}"
+            url = _save_image(content, path)
+            paths.append(path)
+            images.append({"image_url": url, "image_name": name})
+            images[-1]["thumbnail_url"] = _thumbnail(content, f"thumbnails/{folder}/{index}.webp")
+            with _tasks_lock:
+                task["saved"] = index
         if len(images) != options["n"]:
             raise ImageRequestError(f"请求 {options['n']} 张，模型实际返回 {len(images)} 张。")
         error = None
@@ -571,6 +478,12 @@ def _run_generate_task(task_id, prompt, options, uploaded_image_bytes_list):
         error = str(exc) if isinstance(exc, ImageRequestError) else "生成或保存图片失败，请稍后重试。"
     with _tasks_lock:
         task = _tasks[task_id]
+        task["_finished"] = time.monotonic()
+        task["elapsed_seconds"] = round(task["_finished"] - task.pop("_started"))
+        task.pop("_owner")
+        task.pop("stage")
+        if len(paths) > 1:
+            task["archive_url"] = "/api/archive/" + image_links.dumps(paths, salt="batch")
         task.pop("preview", None)
         task.update(status="failed" if error else "completed", images=images, error=error)
         if images:
@@ -579,6 +492,7 @@ def _run_generate_task(task_id, prompt, options, uploaded_image_bytes_list):
 
 @app.route("/api/generate", methods=["POST"])
 def generate_image():
+    started = time.monotonic()
 
     is_multipart = (request.content_type or "").startswith("multipart/form-data")
     if is_multipart:
@@ -591,6 +505,9 @@ def generate_image():
     if not is_request_authorized(data.get):
         return jsonify({"error": "访问口令错误"}), 403
 
+    if data.get("output_format") in ("gif", "svg", "webp"):
+        return jsonify(error="WebP、GIF 和 SVG 暂未开放（coming soon），请选择 PNG 或 JPEG"), 400
+
     prompt = data.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         return jsonify({"error": "请输入图片描述"}), 400
@@ -602,9 +519,18 @@ def generate_image():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
+    size = options["size"]
+    if not auth_module.can_use_advanced() and (
+        data.get("model") == "sunburst" or options["n"] > 1
+        or size not in BASIC_SIZES
+        or options["quality"] not in ("low", "medium", "high")
+        or options.get("complexity") or options.get("partial_images")
+        or options.get("background", "auto") != "auto"
+        or options.get("moderation", "auto") != "auto"
+    ):
+        return jsonify(error="高级选项需要使用 @bluecloudatlas.cn 账号登录"), 403
+
     uploaded_image_bytes_list = []
-    reference_url = None
-    reference_urls = []
     if is_multipart:
         files = request.files.getlist("images")
         if not files and "image" in request.files:
@@ -618,7 +544,7 @@ def generate_image():
                 continue
             if not (image_file.mimetype or "").startswith("image/"):
                 return jsonify({"error": "上传文件中包含非图片内容"}), 400
-            raw_bytes = image_file.read()
+            raw_bytes = image_file.read(MAX_IMAGE_BYTES + 1)
             if not raw_bytes:
                 return jsonify({"error": "上传的图片为空"}), 400
             if len(raw_bytes) > MAX_IMAGE_BYTES:
@@ -635,29 +561,29 @@ def generate_image():
             if len(layers) != 1 or not uploaded_image_bytes_list:
                 return jsonify({"error": "请选择参考图，并仅提供一个蒙版或标注层"}), 400
             kind, file = layers[0]
-            if kind == "mask" and options["output_format"] == "gif":
-                return jsonify({"error": "GIF 不支持蒙版"}), 400
             try:
                 options[kind] = _edit_layer(file, kind, uploaded_image_bytes_list[0])
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
 
-        try:
-            for index, img_bytes in enumerate(uploaded_image_bytes_list, start=1):
-                ref_url = _upload_reference_to_blob(img_bytes, prompt, index)
-                reference_urls.append(ref_url)
-        except (AzureError, RuntimeError, ValueError) as exc:
-            logger.error("Reference upload failed: %s", type(exc).__name__)
-            return jsonify({"error": "参考图保存失败，请稍后重试"}), 502
-        if reference_urls:
-            reference_url = reference_urls[0]
-
+    user_id = session.get("aad_user", {}).get("id")
+    owner = ("aad", user_id) if user_id else ("guest", session.setdefault("guest_id", uuid.uuid4().hex))
     task_id = uuid.uuid4().hex
     with _tasks_lock:
+        _prune_tasks()
+        for current_id, task in _tasks.items():
+            if task["status"] == "processing" and task.get("_owner") == owner:
+                return jsonify(error="已有任务正在生成，请等待完成", task_id=current_id), 409
         _tasks[task_id] = {
+            "_owner": owner,
+            "_started": started,
             "status": "processing",
-            "reference_url": reference_url,
-            "reference_urls": reference_urls or None,
+            "stage": "references" if uploaded_image_bytes_list else "generating",
+            "model": "Sunburst" if data.get("model") == "sunburst" else "Flare",
+            "size": size, "quality": options["quality"], "n": options["n"],
+            "output_format": options["output_format"],
+            "reference_url": None,
+            "reference_urls": None,
             "input_image_count": len(uploaded_image_bytes_list),
             "images": [],
             "image_url": None,
@@ -670,7 +596,13 @@ def generate_image():
         args=(task_id, prompt, options, uploaded_image_bytes_list),
         daemon=True,
     )
-    thread.start()
+    try:
+        thread.start()
+    except RuntimeError:
+        with _tasks_lock:
+            del _tasks[task_id]
+        logger.error("无法启动生成线程")
+        return jsonify(error="当前服务繁忙，请稍后重试"), 503
 
     return jsonify({"task_id": task_id, "status": "processing"}), 202
 
@@ -678,7 +610,13 @@ def generate_image():
 @app.route("/api/task/<task_id>", methods=["GET"])
 def get_task_status(task_id):
     with _tasks_lock:
-        task = _tasks.get(task_id, {}).copy()
+        current = _tasks.get(task_id, {})
+        if current.get("_finished", float("inf")) < time.monotonic() - 86400:
+            del _tasks[task_id]
+            current = {}
+        task = {key: value for key, value in current.items() if not key.startswith("_")}
+        if "_started" in current:
+            task["elapsed_seconds"] = round(time.monotonic() - current["_started"])
     if not task:
         return jsonify({"error": "任务不存在"}), 404
     return jsonify({"task_id": task_id, **task})

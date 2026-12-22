@@ -3,47 +3,42 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI 图片生成器</title>
+    <title>AI Image Studio · 图片创作</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <div class="container">
-        <h1>🎨 AI 图片生成器</h1>
-        <p class="subtitle">使用 Microsoft 登录或访问口令，AI 为你生成图片</p>
-
-        <section class="auth-panel" aria-labelledby="authTitle">
-            <div class="auth-copy">
-                <strong id="authTitle">Microsoft Entra ID</strong>
-                <span id="authStatus" class="auth-status">正在检查登录状态...</span>
-            </div>
+    <header>
+        <h1><span aria-hidden="true">✦</span> AI Image Studio</h1>
+        <section class="auth-panel" aria-label="账号">
+            <span id="authStatus" class="auth-status">检查登录状态…</span>
             <div class="auth-actions">
-                <a id="loginBtn" class="microsoft-btn hidden" href="/api/auth/login">使用 Microsoft 登录</a>
+                <a id="loginBtn" class="microsoft-btn hidden" href="/api/auth/login">Microsoft 登录</a>
                 <button id="logoutBtn" type="button" class="ghost-btn compact-btn hidden" onclick="logoutMicrosoft()">退出登录</button>
             </div>
         </section>
-
-        <div id="accessCodeGroup" class="form-row">
-            <div class="form-group" style="flex:1;min-width:120px;">
+    </header>
+    <main>
+        <section class="panel controls" aria-label="创作设置">
+            <div id="accessCodeGroup" class="form-group">
                 <label for="accessCode">访问口令</label>
                 <input id="accessCode" type="password" placeholder="未使用 Microsoft 登录时请输入访问口令">
-                <p class="field-tip">你也可以不登录 Microsoft，继续使用原来的访问口令。</p>
+                <p class="field-tip">若没有Microsoft账号请使用访问口令</p>
             </div>
-        </div>
 
         <div class="form-group">
             <label for="prompt">图片描述</label>
-            <textarea id="prompt" rows="3" maxlength="32000" placeholder="例如：一只戴着墨镜的柴犬在海边冲浪"></textarea>
+            <textarea id="prompt" rows="4" maxlength="32000" placeholder="描述你想创作的画面、光线和风格…"></textarea>
         </div>
 
-        <div class="form-group">
-            <label for="imageInput">参考图片（可选，可多选）</label>
+        <div class="form-group" id="dropZone">
+            <label for="imageInput">＋ 添加参考图 <span id="fileCount">0 / 8</span></label>
             <input id="imageInput" type="file" accept="image/*" multiple>
-            <p class="field-tip">最多 8 张，每张不超过 10 MB。编辑时第一张为主图，其余用于参考。</p>
+            <p class="field-tip">点击、拖入或粘贴 · 每张 ≤ 10 MB · 第一张为主图</p>
         </div>
 
         <div id="previewArea" class="preview hidden">
             <div id="previewGrid" class="preview-grid"></div>
-            <button id="clearImageBtn" type="button" class="ghost-btn" onclick="clearSelectedImage()">移除参考图</button>
+            <button id="clearImageBtn" type="button" class="ghost-btn">清空参考图</button>
             <label for="layerKind">局部编辑</label>
             <select id="layerKind">
                 <option value="">仅使用提示词</option>
@@ -58,50 +53,23 @@
         </div>
 
         <form id="options">
-        <div class="form-group">
-            <label for="model">生图模型 · GPT Image 2.6</label>
-            <select id="model" name="model" aria-describedby="modelTip">
-                <option value="flare">Flare · 快速生成</option>
-                <option value="sunburst" disabled>Sunburst · 精细制作（检查配置中）</option>
-            </select>
-            <p id="modelTip" class="field-tip" aria-live="polite">Flare 出图快，适合海报初稿、营销配图和批量试稿。</p>
-        </div>
-        <div class="options-row">
-            <div class="form-group">
-                <label for="n">生成张数</label>
-                <select id="n" name="n"></select>
-            </div>
+        <div class="options-row basics">
             <div class="form-group">
                 <label for="size">尺寸</label>
                 <select id="size" name="size">
                     <option value="1024x1024">1024×1024（方形）</option>
                     <option value="1024x1536">1024×1536（竖版）</option>
                     <option value="1536x1024">1536×1024（横版）</option>
-                    <option value="auto">自动</option>
                     <option value="1536x864">16:9 横屏</option>
                     <option value="864x1536">9:16 竖屏</option>
-                    <option value="2048x2048">2K 方形</option>
-                    <option value="3840x2160">4K 横屏</option>
-                    <option value="2160x3840">4K 竖屏</option>
-                    <option value="512x512" disabled>512×512（GIF）</option>
-                    <option value="custom">自定义</option>
                 </select>
             </div>
-        </div>
-        <div class="form-group hidden" id="customGroup">
-            <label for="customSize">宽x高 · 16 的倍数，最长边 3840，长短边比 ≤ 3:1</label>
-            <input id="customSize" type="text" required pattern="[0-9]{1,4}x[0-9]{1,4}" placeholder="1536x864">
-        </div>
-        <div class="options-row">
             <div class="form-group">
                 <label for="quality">质量</label>
                 <select id="quality" name="quality">
                     <option value="low">低（快速）</option>
                     <option value="medium">中</option>
                     <option value="high">高（较慢）</option>
-                    <option value="xhigh">超高</option>
-                    <option value="max">最高</option>
-                    <option value="auto">自动</option>
                 </select>
             </div>
             <div class="form-group">
@@ -109,9 +77,6 @@
                 <select id="outputFormat" name="output_format">
                     <option value="png">PNG</option>
                     <option value="jpeg">JPEG</option>
-                    <option value="webp">WebP</option>
-                    <option value="svg">SVG 矢量（需权限）</option>
-                    <option value="gif">GIF 动画（预览权限）</option>
                 </select>
             </div>
         </div>
@@ -119,18 +84,59 @@
             <label for="compression">输出压缩参数（0–100，100 保留最多细节）</label>
             <input id="compression" name="output_compression" type="number" min="0" max="100" value="100" required>
         </div>
-        <div class="options-row hidden" id="gifGroup">
+        <details id="advancedPanel">
+            <summary>高级选项 <span id="accessBadge">企业版专享</span></summary>
+            <p id="advancedHint" class="field-tip">使用 @bluecloudatlas.cn 账号登录，解锁 Sunburst、多图、4K 和更多设置。<a href="/api/auth/login">Microsoft 登录</a></p>
+            <fieldset id="advanced" disabled>
             <div class="form-group">
-                <label for="frames">帧数（2–16）</label>
-                <input id="frames" name="frame_count" type="number" min="2" max="16" value="9" required>
+                <label for="model">生图模型 · GPT Image 2.6</label>
+                <select id="model" name="model" aria-describedby="modelTip">
+                    <option value="flare">Flare · 快速生成</option>
+                    <option value="sunburst" disabled>Sunburst · 精细制作（检查配置中）</option>
+                </select>
+                <p id="modelTip" class="field-tip" aria-live="polite">Flare 出图快，适合海报初稿、营销配图和批量试稿。</p>
             </div>
-            <div class="form-group">
-                <label for="duration">每帧毫秒（20–2000）</label>
-                <input id="duration" name="frame_duration_ms" type="number" min="20" max="2000" value="200" required>
+            <div class="options-row">
+                <div class="form-group">
+                    <label for="n">生成张数</label>
+                    <select id="n" name="n"></select>
+                </div>
+                <div class="form-group">
+                    <label for="advancedSize">高级尺寸</label>
+                    <select id="advancedSize">
+                        <option value="">使用上方尺寸</option>
+                        <option value="auto">自动</option>
+                        <option value="2048x2048">2K 方形</option>
+                        <option value="3840x2160">4K 横屏</option>
+                        <option value="2160x3840">4K 竖屏</option>
+                        <option value="custom">自定义</option>
+                    </select>
+                </div>
             </div>
-        </div>
-        <details>
-            <summary>高级选项 · 构图、背景与预览</summary>
+            <div class="form-group hidden" id="customGroup">
+                <label for="customSize">宽x高 · 16 的倍数，最长边 3840，长短边比 ≤ 3:1</label>
+                <input id="customSize" type="text" required pattern="[0-9]{1,4}x[0-9]{1,4}" placeholder="1536x864">
+            </div>
+            <div class="options-row">
+                <div class="form-group">
+                    <label for="advancedQuality">高级质量</label>
+                    <select id="advancedQuality">
+                        <option value="">使用上方质量</option>
+                        <option value="xhigh">超高</option>
+                        <option value="max">最高</option>
+                        <option value="auto">自动</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="advancedFormat">更多格式</label>
+                    <select id="advancedFormat">
+                        <option value="">使用上方格式</option>
+                        <option value="webp" disabled>WebP（coming soon）</option>
+                        <option value="svg" disabled>SVG 矢量（coming soon）</option>
+                        <option value="gif" disabled>GIF 动画（coming soon）</option>
+                    </select>
+                </div>
+            </div>
             <div class="options-row">
                 <div class="form-group">
                     <label for="complexity">构图规划复杂度</label>
@@ -168,22 +174,37 @@
                     </select>
                 </div>
             </div>
+            </fieldset>
         </details>
-        <p class="field-tip">多张、高分辨率、高质量和渐进预览可能增加费用与等待时间。可用参数以 Azure 部署权限和配额为准。</p>
         </form>
-
-        <button id="generateBtn" type="button" onclick="generateImage()">生成图片</button>
-
+        <div class="actions">
+            <p id="settings" class="field-tip"></p>
+            <button id="generateBtn" type="button">生成图片</button>
+        </div>
+        </section>
+        <section class="panel workspace" aria-label="生成结果" id="workspace">
+        <div class="workspace-title"><h2>创作预览</h2><span id="resultStatus" role="status"></span></div>
+        <div id="error" class="error hidden" role="alert"></div>
+        <button type="button" id="retry" class="hidden">继续查询</button>
+        <div id="empty"><span aria-hidden="true">✧</span>从一句描述开始<p class="field-tip">生成的图片将在这里显示</p></div>
         <div id="loading" class="loading hidden">
             <div class="spinner"></div>
-            <p>正在生成中，请稍候...</p>
+            <p id="stage" role="status"></p>
+            <p id="elapsed"></p>
             <img id="partialPreview" class="hidden" alt="生成中的预览">
         </div>
-
-        <div id="error" class="error hidden"></div>
-
+        <p id="resultMeta" class="field-tip"></p>
         <div id="resultArea" class="result hidden" aria-live="polite"></div>
-    </div>
+        <div id="resultActions" class="hidden">
+            <a id="archive" class="download-btn hidden" download>全部下载 ZIP</a>
+            <button type="button" id="again">再次生成</button>
+        </div>
+        </section>
+    </main>
+    <dialog id="viewer" aria-label="查看原图">
+        <button type="button" id="closeViewer">关闭</button>
+        <img id="original" alt="生成原图">
+    </dialog>
 
     <script src="app.js"></script>
 </body>

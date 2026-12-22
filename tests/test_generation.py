@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import zipfile
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -33,20 +34,23 @@ def batch(app_module, monkeypatch):
         requests.append(request)
         return httpx.Response(200, json={"created": 1, "data": responses})
 
-    def upload(content, prompt, fmt):
-        saved.append(content)
-        return f"https://example.com/{len(saved)}.{fmt}?test"
+    def upload(content, path, reference=False):
+        if not reference:
+            saved.append(content)
+        return app_module._image_link(path)
 
     def thread(target, args, daemon):
         return SimpleNamespace(start=lambda: pending.append(lambda: target(*args)))
 
     monkeypatch.setattr(app_module, "threading", SimpleNamespace(Thread=thread))
-    monkeypatch.setattr(app_module, "_upload_to_blob", upload)
-    monkeypatch.setattr(app_module, "_upload_reference_to_blob", lambda *args: "reference")
+    monkeypatch.setattr(app_module, "_save_image", upload)
     with httpx.Client(transport=httpx.MockTransport(respond)) as http:
         sdk = app_module.OpenAI(api_key="test", base_url="https://example.com/openai/v1", http_client=http)
         monkeypatch.setattr(app_module, "client", sdk)
-        yield SimpleNamespace(client=app_module.app.test_client(), requests=requests,
+        client = app_module.app.test_client()
+        with client.session_transaction() as session:
+            session["aad_user"] = {"id": "test", "username": "user@BlueCloudAtlas.cn"}
+        yield SimpleNamespace(client=client, requests=requests,
                               saved=saved, pending=pending, responses=responses, sdk=sdk)
 
 
@@ -61,7 +65,7 @@ def finish(batch, **kwargs):
 
 def test_batch_round_trip(batch, app_module):
     options = dict(n=2, quality="xhigh", complexity="medium", size="1536x864",
-                   output_format="webp", output_compression=0, background="transparent")
+                   output_format="jpeg", output_compression=0, background="opaque")
     task = finish(batch, json={**FIELDS, **options})
     assert len(batch.requests) == 1
     body = json.loads(batch.requests[0].content)
@@ -70,8 +74,129 @@ def test_batch_round_trip(batch, app_module):
     assert "access_code" not in body
     assert task["status"] == "completed"
     assert batch.saved == [b"a", b"b"]
-    assert [item["image_name"] for item in task["images"]] == ["1.webp", "2.webp"]
+    assert [item["image_name"][-7:] for item in task["images"]] == ["01.jpeg", "02.jpeg"]
+    assert task["archive_url"].startswith("/api/archive/")
     assert task["image_url"] == task["images"][0]["image_url"]
+    assert task["elapsed_seconds"] >= 0
+    assert "_started" not in task
+    assert task["image_url"].startswith("/api/images/")
+
+
+@pytest.mark.parametrize("options", [
+    {"model": "sunburst"}, {"n": 2}, {"size": "auto"}, {"size": "1552x1024"},
+    {"size": "2048x2048"}, {"size": "3840x2160"}, {"size": "2160x3840"},
+    {"complexity": "low"}, {"background": "opaque"}, {"moderation": "low"},
+    {"partial_images": 1},
+    {"size": "1280x960"}, {"quality": "xhigh"}, {"quality": "max"}, {"quality": "auto"},
+])
+def test_advanced_requires_company_session(batch, app_module, monkeypatch, options):
+    monkeypatch.setattr(app_module, "SUNBURST_DEPLOYMENT", "studio-pro")
+    assert batch.client.get("/api/auth/status").json["advanced"] is True
+    assert batch.client.post("/api/generate", json={**FIELDS, **options}).status_code == 202
+    batch.pending.clear()
+    batch.client.post("/api/auth/logout")
+    assert batch.client.post("/api/generate", json={**FIELDS, **options}).status_code == 403
+    with batch.client.session_transaction() as session:
+        session["aad_user"] = {"id": "test", "username": "user@bluecloudatlas.cn.example"}
+    assert batch.client.get("/api/auth/status").json["advanced"] is False
+    data = {**FIELDS, **options, "images": png(), "advanced": "true"}
+    assert batch.client.post("/api/generate", data=data).status_code == 403
+    assert not batch.pending
+
+
+@pytest.mark.parametrize("quality,fmt", [("low", "png"), ("medium", "jpeg"), ("high", "jpeg")])
+def test_basic_flare_with_access_code(batch, quality, fmt):
+    batch.client.post("/api/auth/logout")
+    batch.responses.pop()
+    task = finish(batch, json={**FIELDS, "size": "1536x1024", "background": "auto",
+                               "quality": quality, "output_format": fmt,
+                               "moderation": "auto", "partial_images": 0})
+    assert task["status"] == "completed"
+    assert json.loads(batch.requests[0].content)["n"] == 1
+
+
+def test_format_rejection(batch, app_module, monkeypatch):
+    error = app_module.BadRequestError(
+        "Invalid output format",
+        response=httpx.Response(400, request=httpx.Request("POST", "https://example.com")),
+        body={"param": "output_format", "code": "invalid_value"},
+    )
+    monkeypatch.setattr(batch.sdk.images, "generate", Mock(side_effect=error))
+    task = finish(batch, json={**FIELDS, "output_format": "jpeg"})
+    assert task["status"] == "failed"
+    assert "PNG 或 JPEG" in task["error"]
+
+
+@pytest.mark.parametrize("fmt", ["png", "svg"])
+def test_same_origin_download(batch, app_module, monkeypatch, fmt):
+    url = app_module._image_link(f"generated/previous.{fmt}")
+    service = Mock()
+    monkeypatch.setattr(app_module, "_storage", lambda: nullcontext(service))
+    download = service.get_blob_client.return_value.download_blob.return_value
+    download.chunks.return_value = [b"im", b"age"]
+    download.size = 5
+    assert batch.client.get(url + "invalid").status_code == 404
+    service.get_blob_client.assert_not_called()
+    response = batch.client.get(url)
+    assert response.data == b"image"
+    assert response.headers["Content-Disposition"].startswith("attachment;")
+    assert "Location" not in response.headers
+    preview = batch.client.get(url + "?preview=1")
+    assert preview.headers["Content-Disposition"].startswith("inline" if fmt == "png" else "attachment")
+
+
+def test_thumbnail_and_archive(batch, app_module, monkeypatch):
+    original = png((1280, 960))[0].getvalue()
+    batch.responses[0]["b64_json"] = base64.b64encode(original).decode()
+    task = finish(batch, json={**FIELDS, "n": 2})
+    assert task["images"][0]["thumbnail_url"].startswith("/api/images/")
+    with Image.open(io.BytesIO(batch.saved[1])) as thumb:
+        assert thumb.size == (640, 480) and thumb.format == "WEBP"
+    assert task["images"][1]["thumbnail_url"] is None
+    service = Mock()
+    monkeypatch.setattr(app_module, "_storage", lambda: nullcontext(service))
+    service.get_blob_client.return_value.download_blob.return_value.chunks.side_effect = [
+        [original], [b"b"],
+    ]
+    assert batch.client.get(task["archive_url"] + "invalid").status_code == 404
+    with batch.client.get(task["archive_url"]) as response:
+        with zipfile.ZipFile(io.BytesIO(response.data)) as bundle:
+            assert bundle.namelist() == [item["image_name"] for item in task["images"]]
+            assert [bundle.read(name) for name in bundle.namelist()] == [original, b"b"]
+
+
+@pytest.mark.parametrize("guest", [False, True])
+def test_one_task_per_identity(batch, app_module, guest):
+    if guest:
+        batch.client.post("/api/auth/logout")
+    initial = batch.client.post("/api/generate", json=FIELDS).json
+    second = app_module.app.test_client()
+    if not guest:
+        with second.session_transaction() as session:
+            session["aad_user"] = {"id": "test"}
+    duplicate = (batch.client if guest else second).post("/api/generate", json=FIELDS)
+    assert duplicate.status_code == 409
+    assert duplicate.json["task_id"] == initial["task_id"]
+    if not guest:
+        with second.session_transaction() as session:
+            session["aad_user"] = {"id": "another"}
+    assert second.post("/api/generate", json=FIELDS).status_code == 202
+    assert len(batch.pending) == 2
+    batch.pending.pop(0)()
+    assert batch.client.post("/api/generate", json=FIELDS).status_code == 202
+
+
+def test_expiry_keeps_active_task(batch, app_module):
+    completed = finish(batch, json={**FIELDS, "n": 2})
+    running = batch.client.post("/api/generate", json=FIELDS).json
+    with app_module._tasks_lock:
+        app_module._tasks[completed["task_id"]]["_finished"] -= 86401
+        app_module._tasks[running["task_id"]]["_started"] -= 86401
+    assert batch.client.post("/api/generate", json=FIELDS).status_code == 409
+    assert batch.client.get("/api/task/" + completed["task_id"]).status_code == 404
+    task = batch.client.get("/api/task/" + running["task_id"]).json
+    assert task["status"] == "processing"
+    assert "_owner" not in task and "_started" not in task
 
 
 @pytest.mark.parametrize("kind,count", [("markup", 1), ("mask", 2)])
@@ -127,11 +252,15 @@ def test_invalid_options(batch, options):
     assert not batch.pending
 
 
-def test_gif(batch):
-    task = finish(batch, json={**FIELDS, "output_format": "gif", "n": 2,
-                               "size": "512x512", "frame_count": 6, "frame_duration_ms": 100})
-    assert task["image_name"] == "1.gif"
-    assert json.loads(batch.requests[0].content)["frame_count"] == 6
+@pytest.mark.parametrize("fmt", ["gif", "svg", "webp"])
+@pytest.mark.parametrize("multipart", [False, True])
+def test_unreleased_formats_blocked_even_for_company(batch, fmt, multipart):
+    fields = {**FIELDS, "output_format": fmt}
+    payload = {"data": {**fields, "images": png()}} if multipart else {"json": fields}
+    response = batch.client.post("/api/generate", **payload)
+    assert response.status_code == 400
+    assert "coming soon" in response.json["error"]
+    assert not batch.pending and not batch.requests
 
 
 def test_stream_preview(batch, monkeypatch, app_module):

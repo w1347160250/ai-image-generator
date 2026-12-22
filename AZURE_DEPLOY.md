@@ -59,19 +59,41 @@ See the [Azure generation](https://learn.microsoft.com/en-us/azure/foundry/refer
 [edit](https://learn.microsoft.com/en-us/azure/foundry/reference/rest/images-create-image-edit-multipart-images-create-image-edit-json)
 and [OpenAI image guides](https://developers.openai.com/api/docs/guides/image-generation).
 
+Set `ACCESS_CODE` explicitly to enable access codes; there is no built-in fallback.
+Access codes and other Microsoft accounts can generate one Flare image with
+one of the five standard presets (1024×1024, 1024×1536, 1536×1024, 1536×864,
+864×1536), low/medium/high quality and PNG/JPEG. Only Microsoft sessions with an exact
+`@bluecloudatlas.cn` sign-in domain (`preferred_username`, falling back to
+`email`) unlock Sunburst, multiple images, automatic/custom/2K/4K sizes,
+xhigh/max/auto quality, complexity,
+non-default background/moderation and progressive previews. Use a tenant-specific
+Entra configuration. The server enforces these limits for generation and editing.
+
 `POST /api/generate` accepts `n` (1–10, default 1), `size`, `quality`, `complexity`,
 `background`, `moderation` and `output_format`. Use `output_compression` only for
-JPEG/WebP. For edits, send up to 8 `images` (10 MB each) and optionally one
+JPEG. For edits, send up to 8 `images` (10 MB each) and optionally one
 transparent PNG `mask` or `markup` matching the first image as multipart data.
-GIF uses `frame_count` and `frame_duration_ms`, not masks. SVG uses `n=1`
-and the default SVG author. GIF, SVG and advanced settings depend on Azure
-access and pixel quotas. Start with low quality and one output to limit costs.
+WebP, GIF and SVG are marked “coming soon” and rejected before generation for all
+accounts. The UI asks for confirmation when the longest edge is 3840 or `n >= 3`.
 
 `GET /api/task/<task_id>` returns `images` in order (each has `image_url`
 and `image_name`); the original top-level fields describe the first image.
-Check `status` and `error` even when some images were saved. For one PNG,
-JPEG or WebP, `partial_images` (1–3) requests billable previews. The latest
+Check `status` and `error` even when some images were saved. For one PNG or
+JPEG, `partial_images` (1–3) requests billable previews. The latest
 `preview` data URL is only available while processing. Tasks remain in-process.
+Finished tasks report `elapsed_seconds`. New image URLs are signed same-origin
+downloads (30 days for results, 2 hours for references). Anyone with the link
+can download it until expiry; rotating `SESSION_SECRET` invalidates links.
+`thumbnail_url` points to a Pillow-generated WebP (longest edge ≤640) when
+available. Use `?preview=1` for inline viewing. `archive_url` downloads a ZIP
+of multiple originals. Keep storage lifecycle policies for `thumbnails/` aligned
+with `generated/`. SVG is download-only.
+
+`stage` reports reference uploads, generation and saving. One process accepts
+one active job per Microsoft user ID or guest browser session. HTTP 409 returns
+the existing `task_id`. Completed/failed records expire after 24 hours and are
+cleaned lazily. This is not cross-worker coordination: restarts lose running
+jobs. The browser retains only the latest result or pending task for retry.
 
 ## 4) Update deployment (same app)
 

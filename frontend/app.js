@@ -1,447 +1,501 @@
-const API_BASE = "";
-const GENERATION_STATE_KEY = "aiImageGenerationState";
+const $ = (id) => document.getElementById(id);
+const options = $("options");
+const files = [];
+const qualityLabels = { low: "低", medium: "中", high: "高", xhigh: "超高", max: "最高", auto: "自动" };
+const stateKey = "aiImageGenerationState";
+let authenticated = false;
+let timer;
+let startTime;
+let currentTask;
+let lastResult;
+let repeatRequest;
 
-const optionsForm = document.getElementById("options");
-const model = document.getElementById("model");
-const count = document.getElementById("n");
-const size = document.getElementById("size");
-const outputFormat = document.getElementById("outputFormat");
-const layerKind = document.getElementById("layerKind");
-const layer = document.getElementById("layer");
-const partialPreview = document.getElementById("partialPreview");
+function visible(id, show) {
+    $(id).classList.toggle("hidden", !show);
+}
 
-for (let i = 1; i <= 10; i++) count.add(new Option(`${i} 张`, String(i)));
+function showError(message) {
+    $("error").textContent = message;
+    visible("error", true);
+    $("error").scrollIntoView({ block: "nearest" });
+}
+
+function hideError() {
+    visible("error", false);
+}
+
+async function api(path, init = {}) {
+    const response = await fetch(path, { credentials: "same-origin", cache: "no-store", ...init });
+    if (!response.headers.get("content-type")?.includes("application/json")) {
+        throw new Error(`服务器响应异常（${response.status}），请稍后重试`);
+    }
+    const data = await response.json();
+    if (!response.ok) {
+        const error = new Error(data.error || `请求失败（${response.status}）`);
+        error.status = response.status;
+        error.taskId = data.task_id;
+        throw error;
+    }
+    return data;
+}
+
+for (let i = 1; i <= 10; i++) $("n").add(new Option(`${i} 张`, String(i)));
+
+function settings() {
+    const advanced = !$("advanced").disabled;
+    const size = advanced && $("advancedSize").value || $("size").value;
+    return {
+        model: advanced && $("model").value === "sunburst" ? "Sunburst" : "Flare",
+        n: advanced ? Number($("n").value) : 1,
+        size: size === "custom" ? $("customSize").value.trim() : size,
+        quality: advanced && $("advancedQuality").value || $("quality").value,
+        output_format: $("outputFormat").value,
+    };
+}
+
+function describe(config) {
+    const size = config.size === "auto" ? "自动尺寸" : config.size.replace("x", "×");
+    return [config.model, `${config.n} 张`, size || "待填尺寸", qualityLabels[config.quality],
+        config.output_format.toUpperCase()].join(" · ");
+}
+
+function toggleField(group, input, enabled) {
+    visible(group, enabled);
+    $(input).disabled = !enabled;
+}
+
+function updateOptions() {
+    const config = settings();
+    const jpeg = config.output_format === "jpeg";
+    $("quality").disabled = !$("advanced").disabled && Boolean($("advancedQuality").value);
+    $("size").disabled = !$("advanced").disabled && Boolean($("advancedSize").value);
+    $("background").querySelector('[value="transparent"]').disabled = jpeg;
+    if (jpeg && $("background").value === "transparent") $("background").value = "auto";
+    $("partial").disabled = config.n > 1;
+    if (config.n > 1) $("partial").value = "0";
+    toggleField("customGroup", "customSize", $("size").disabled && $("advancedSize").value === "custom");
+    toggleField("compressionGroup", "compression", jpeg);
+    toggleField("layerGroup", "layer", Boolean($("layerKind").value));
+    $("settings").textContent = describe(config);
+    $("modelTip").textContent = config.model === "Sunburst"
+        ? "注重细节和编辑一致性，适合精修，耗时较长。"
+        : "出图快，适合初稿和批量试稿。";
+}
+
+function setAuth(data) {
+    authenticated = data.authenticated === true;
+    const advanced = authenticated && data.advanced === true;
+    $("authStatus").textContent = [
+        data.user?.name || data.user?.username, advanced ? "企业版" : "基础版",
+    ].filter(Boolean).join(" · ");
+    visible("loginBtn", !authenticated);
+    visible("logoutBtn", authenticated);
+    visible("accessCodeGroup", !authenticated);
+    visible("advancedHint", !advanced);
+    $("accessBadge").textContent = advanced ? "已解锁" : "企业版专享";
+    $("advanced").disabled = !advanced;
+    if (!advanced) {
+        $("advanced").querySelectorAll("select").forEach((select) => { select.selectedIndex = 0; });
+    }
+    updateOptions();
+}
+
+async function loadAuthStatus() {
+    try {
+        setAuth(await api("/api/auth/status"));
+    } catch {
+        setAuth({});
+        $("authStatus").textContent = "登录状态暂不可用，可使用口令";
+    }
+}
+
+$("logoutBtn").onclick = async () => {
+    try {
+        await api("/api/auth/logout", { method: "POST" });
+        $("accessCode").value = "";
+        setAuth({});
+        saveState(null);
+        location.reload();
+    } catch (error) {
+        showError(error.message);
+    }
+};
 
 async function loadModelStatus() {
-    const sunburst = model.querySelector('[value="sunburst"]');
+    const sunburst = $("model").querySelector('[value="sunburst"]');
     try {
-        const response = await fetch(`${API_BASE}/api/health`, {
-            credentials: "same-origin",
-            cache: "no-store",
-        });
-        if (!response.ok) throw new Error("无法读取模型配置");
-        const health = await response.json();
+        const health = await api("/api/health");
         sunburst.disabled = health.sunburst_configured !== true;
-        sunburst.textContent = sunburst.disabled
-            ? "Sunburst · 精细制作（未配置）"
-            : "Sunburst · 精细制作";
-    } catch (err) {
+        sunburst.textContent = sunburst.disabled ? "Sunburst（未配置）" : "Sunburst · 精细制作";
+    } catch {
         sunburst.textContent = "Sunburst · 配置检查失败，请刷新";
     }
 }
 
-model.addEventListener("change", () => {
-    document.getElementById("modelTip").textContent = model.value === "sunburst"
-        ? "Sunburst 更注重细节和编辑一致性，适合产品精修、复杂构图和最终交付，生成较慢。"
-        : "Flare 出图快，适合海报初稿、营销配图和批量试稿。";
-});
-loadModelStatus();
-
-function toggleGroup(id, visible) {
-    const group = document.getElementById(id);
-    group.classList.toggle("hidden", !visible);
-    group.querySelectorAll("input").forEach((input) => { input.disabled = !visible; });
+function button(text, action) {
+    const element = document.createElement("button");
+    element.type = "button";
+    element.textContent = text;
+    element.onclick = action;
+    return element;
 }
 
-function updateOptions(event) {
-    const format = outputFormat.value;
-    const gif = format === "gif";
-    const svg = format === "svg";
-    if (svg) count.value = "1";
-    count.disabled = svg;
-    size.querySelector('[value="512x512"]').disabled = !gif;
-    if (gif && event?.target === outputFormat) size.value = "512x512";
-    if (!gif && size.value === "512x512") size.value = "1024x1024";
-    const background = document.getElementById("background");
-    const noAlpha = gif || format === "jpeg";
-    background.querySelector('[value="transparent"]').disabled = noAlpha;
-    if (noAlpha && background.value === "transparent") background.value = "auto";
-    document.getElementById("partial").disabled = gif || svg || count.value !== "1";
-    layerKind.querySelector('[value="mask"]').disabled = gif;
-    toggleGroup("customGroup", size.value === "custom");
-    toggleGroup("compressionGroup", format === "jpeg" || format === "webp");
-    toggleGroup("gifGroup", gif);
-    toggleGroup("layerGroup", Boolean(layerKind.value));
+let draggedIndex = null;
+function moveFile(from, to) {
+    if (from === to || to < 0 || to >= files.length) return;
+    files.splice(to, 0, files.splice(from, 1)[0]);
+    renderFiles();
 }
 
-optionsForm.addEventListener("change", updateOptions);
-optionsForm.addEventListener("submit", (event) => event.preventDefault());
-layerKind.addEventListener("change", updateOptions);
-updateOptions();
-let selectedFiles = [];
-let isMicrosoftAuthenticated = false;
-let activePollingTaskId = null;
-
-function loadGenerationState() {
-    try {
-        const value = localStorage.getItem(GENERATION_STATE_KEY);
-        return value ? JSON.parse(value) : null;
-    } catch (err) {
-        return null;
-    }
-}
-
-function saveGenerationState(state) {
-    try {
-        localStorage.setItem(GENERATION_STATE_KEY, JSON.stringify({
-            ...state,
-            updatedAt: Date.now(),
-        }));
-    } catch (err) {
-        // Storage may be unavailable in private browsing; generation can still continue.
-    }
-}
-
-function clearGenerationState() {
-    try {
-        localStorage.removeItem(GENERATION_STATE_KEY);
-    } catch (err) {
-        // Nothing else is required when browser storage is unavailable.
-    }
-}
-
-function showGeneratedImages(images, error = null) {
-    const grid = document.getElementById("resultArea");
+function renderFiles() {
+    const grid = $("previewGrid");
+    grid.querySelectorAll("img").forEach((image) => URL.revokeObjectURL(image.src));
     grid.replaceChildren();
-    images.forEach(({ image_url: url, image_name: name }, index) => {
-        const card = document.createElement("div");
-        const img = document.createElement("img");
-        img.src = url;
-        img.alt = `生成结果 ${index + 1}`;
-        img.onerror = () => showError("图片加载失败，链接可能已过期。");
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "download-btn";
-        button.textContent = `下载图片 ${index + 1}`;
-        button.onclick = () => downloadImage(url, name || `ai-image-${index + 1}.png`);
-        card.append(img, button);
-        grid.append(card);
-    });
-    showResult();
-    if (error) showError(error);
-    saveGenerationState({ images, error });
-}
-
-async function loadAuthStatus() {
-    const status = document.getElementById("authStatus");
-    const loginBtn = document.getElementById("loginBtn");
-    const logoutBtn = document.getElementById("logoutBtn");
-    const accessCodeGroup = document.getElementById("accessCodeGroup");
-
-    try {
-        const resp = await fetch(`${API_BASE}/api/auth/status`, {
-            credentials: "same-origin",
-        });
-        if (!resp.ok) {
-            throw new Error("无法读取登录状态");
-        }
-
-        const data = await resp.json();
-        isMicrosoftAuthenticated = Boolean(data.authenticated);
-
-        if (isMicrosoftAuthenticated) {
-            const user = data.user || {};
-            const displayName = user.name || user.username || "Microsoft 用户";
-            status.textContent = `已登录：${displayName}`;
-            status.classList.add("authenticated");
-            loginBtn.classList.add("hidden");
-            logoutBtn.classList.remove("hidden");
-            accessCodeGroup.classList.add("hidden");
-        } else {
-            showLoggedOutState();
-        }
-    } catch (err) {
-        isMicrosoftAuthenticated = false;
-        status.textContent = "Microsoft 登录状态暂不可用，可继续使用访问口令";
-        status.classList.remove("authenticated");
-        loginBtn.classList.remove("hidden");
-        logoutBtn.classList.add("hidden");
-        accessCodeGroup.classList.remove("hidden");
-    }
-}
-
-function showLoggedOutState() {
-    isMicrosoftAuthenticated = false;
-    const status = document.getElementById("authStatus");
-    status.textContent = "尚未登录，可使用 Microsoft 登录或访问口令";
-    status.classList.remove("authenticated");
-    document.getElementById("loginBtn").classList.remove("hidden");
-    document.getElementById("logoutBtn").classList.add("hidden");
-    document.getElementById("accessCodeGroup").classList.remove("hidden");
-}
-
-async function logoutMicrosoft() {
-    hideError();
-    try {
-        const resp = await fetch(`${API_BASE}/api/auth/logout`, {
-            method: "POST",
-            credentials: "same-origin",
-        });
-        if (!resp.ok) {
-            throw new Error("退出登录失败，请稍后重试");
-        }
-        document.getElementById("accessCode").value = "";
-        showLoggedOutState();
-    } catch (err) {
-        showError(err.message);
-    }
-}
-
-async function generateImage() {
-    const btn = document.getElementById("generateBtn");
-    if (btn.disabled || !optionsForm.reportValidity()) return;
-    const accessCode = document.getElementById("accessCode").value.trim();
-    const prompt = document.getElementById("prompt").value.trim();
-    if (!isMicrosoftAuthenticated && !accessCode) {
-        showError("请先使用 Microsoft 登录，或输入访问口令");
-        return;
-    }
-    if (!prompt) {
-        showError("请输入图片描述");
-        return;
-    }
-
-    if (layerKind.value && !layer.files.length) {
-        showError("请上传对应的透明 PNG 编辑层");
-        return;
-    }
-    if (layerKind.value === "mask" && outputFormat.value === "gif") {
-        showError("GIF 不支持蒙版，请更改编辑方式或输出格式");
-        return;
-    }
-    const fields = new FormData(optionsForm);
-    fields.set("prompt", prompt);
-    if (accessCode) fields.set("access_code", accessCode);
-    if (!fields.get("complexity")) fields.delete("complexity");
-    if (size.value === "custom") fields.set("size", document.getElementById("customSize").value.trim());
-
-    hideError();
-    hideResult();
-    showLoading();
-    btn.disabled = true;
-    btn.textContent = "生成中...";
-
-    try {
-        const requestOptions = {
-            method: "POST",
-            credentials: "same-origin",
-        };
-
-        if (selectedFiles.length > 0) {
-            selectedFiles.forEach((file) => fields.append("images", file));
-            if (layerKind.value) fields.append(layerKind.value, layer.files[0]);
-            requestOptions.body = fields;
-        } else {
-            requestOptions.headers = { "Content-Type": "application/json" };
-            requestOptions.body = JSON.stringify(Object.fromEntries(fields));
-        }
-
-        const resp = await fetch(`${API_BASE}/api/generate`, requestOptions);
-
-        let data;
-        const contentType = resp.headers.get("content-type") || "";
-        if (contentType.includes("application/json")) {
-            data = await resp.json();
-        } else {
-            throw new Error(`服务器错误 (${resp.status})：可能是请求超时，请稍后重试。`);
-        }
-
-        if (!resp.ok && resp.status !== 202) {
-            throw new Error(data.error || "生成失败");
-        }
-
-        if (data.task_id) {
-            saveGenerationState({ taskId: data.task_id });
-            await resumeTask(data.task_id);
-        } else if (data.image_url) {
-            showGeneratedImages(data.images?.length ? data.images : [data]);
-        } else {
-            throw new Error("服务器未返回任务或图片");
-        }
-    } catch (err) {
-        showError(err.message);
-    } finally {
-        hideLoading();
-        btn.disabled = false;
-        btn.textContent = "生成图片";
-    }
-}
-
-function handleImageSelected(event) {
-    const files = Array.from(event.target.files || []);
-    if (files.length === 0) {
-        clearSelectedImage();
-        return;
-    }
-
-    if (files.length > 8 || files.some((file) => file.size > 10 * 1024 * 1024)) {
-        showError("最多上传 8 张参考图，单张不能超过 10 MB");
-        clearSelectedImage();
-        return;
-    }
-    const invalid = files.find((file) => !file.type.startsWith("image/"));
-    if (invalid) {
-        showError("仅支持上传图片文件");
-        clearSelectedImage();
-        return;
-    }
-
-    selectedFiles = files;
-    layer.value = "";
-    const grid = document.getElementById("previewGrid");
-    grid.replaceChildren();
-
-    selectedFiles.forEach((file, index) => {
+    $("layer").value = "";
+    $("layerKind").value = "";
+    $("fileCount").textContent = `${files.length} / 8`;
+    files.forEach((file, index) => {
         const item = document.createElement("div");
         item.className = "preview-item";
-        const img = document.createElement("img");
-        img.alt = `参考图 ${index + 1}`;
+        item.draggable = true;
+        item.ondragstart = (event) => {
+            draggedIndex = index;
+            event.dataTransfer.setData("text/plain", String(index));
+        };
+        item.ondragend = () => { draggedIndex = null; };
+        item.ondragover = (event) => event.preventDefault();
+        item.ondrop = (event) => {
+            event.preventDefault();
+            if (draggedIndex !== null) moveFile(draggedIndex, index);
+            draggedIndex = null;
+        };
+        const image = new Image();
+        image.draggable = false;
+        image.alt = `参考图 ${index + 1}`;
+        image.src = URL.createObjectURL(file);
         const label = document.createElement("span");
-        label.textContent = `${index + 1}. ${file.name}`;
-        item.append(img, label);
-        grid.appendChild(item);
-        const reader = new FileReader();
-        reader.onload = () => { img.src = reader.result; };
-        reader.readAsDataURL(file);
+        label.textContent = `${index ? index + 1 : "主图"} · ${file.name}`;
+        item.append(image, label);
+        if (index) item.append(button("前移", () => moveFile(index, index - 1)));
+        item.append(button("移除", () => {
+            files.splice(index, 1);
+            renderFiles();
+        }));
+        grid.append(item);
     });
-
-    document.getElementById("previewArea").classList.remove("hidden");
-}
-
-function clearSelectedImage() {
-    selectedFiles = [];
-    layerKind.value = "";
-    layer.value = "";
+    visible("previewArea", files.length > 0);
     updateOptions();
-    document.getElementById("imageInput").value = "";
-    document.getElementById("previewGrid").innerHTML = "";
-    document.getElementById("previewArea").classList.add("hidden");
 }
 
-async function downloadImage(url, name) {
-    try {
-        const resp = await fetch(url);
-        if (!resp.ok) throw new Error("下载失败");
-        const blob = await resp.blob();
-        const blobUrl = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = blobUrl;
-        link.download = name;
-        link.click();
-        URL.revokeObjectURL(blobUrl);
-    } catch (err) {
-        showError("直接下载失败，请在新窗口中保存图片或检查链接是否过期。");
-        window.open(url, "_blank", "noopener,noreferrer");
+function addFiles(incoming) {
+    if (!incoming.length) return;
+    if (files.length + incoming.length > 8 || incoming.some((file) => file.size > 10 * 1024 * 1024)) {
+        return showError("最多上传 8 张参考图，单张不能超过 10 MB");
     }
-}
-
-function showLoading() {
-    document.getElementById("loading").classList.remove("hidden");
-}
-function hideLoading() {
-    partialPreview.classList.add("hidden");
-    partialPreview.removeAttribute("src");
-    document.getElementById("loading").classList.add("hidden");
-}
-function showError(msg) {
-    const el = document.getElementById("error");
-    el.textContent = msg;
-    el.classList.remove("hidden");
-}
-function hideError() {
-    document.getElementById("error").classList.add("hidden");
-}
-function showResult() {
-    document.getElementById("resultArea").classList.remove("hidden");
-}
-function hideResult() {
-    document.getElementById("resultArea").classList.add("hidden");
-}
-
-document.getElementById("prompt").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        generateImage();
+    if (incoming.some((file) => !file.type.startsWith("image/") || !file.size)) {
+        return showError("请上传非空图片");
     }
+    hideError();
+    files.push(...incoming);
+    renderFiles();
+}
+
+$("imageInput").onchange = (event) => {
+    addFiles([...event.target.files]);
+    event.target.value = "";
+};
+$("clearImageBtn").onclick = () => {
+    files.length = 0;
+    renderFiles();
+};
+$("dropZone").ondragover = (event) => {
+    event.preventDefault();
+    $("dropZone").classList.add("dragging");
+};
+$("dropZone").ondragleave = () => $("dropZone").classList.remove("dragging");
+$("dropZone").ondrop = (event) => {
+    event.preventDefault();
+    $("dropZone").classList.remove("dragging");
+    addFiles([...event.dataTransfer.files]);
+};
+document.addEventListener("paste", (event) => {
+    if (!event.clipboardData?.files.length) return;
+    event.preventDefault();
+    addFiles([...event.clipboardData.files]);
 });
 
-document.getElementById("imageInput").addEventListener("change", handleImageSelected);
-
-async function pollTask(taskId) {
-    const maxAttempts = 120;
-    for (let i = 0; i < maxAttempts; i++) {
-        await new Promise((r) => setTimeout(r, 5000));
-        try {
-            const resp = await fetch(`${API_BASE}/api/task/${taskId}`, {
-                credentials: "same-origin",
-            });
-            const task = await resp.json();
-            if (!resp.ok) {
-                return { status: "failed", error: task.error || "无法恢复生成任务。" };
-            }
-            if (task.status === "completed" || task.status === "failed") {
-                return task;
-            }
-            if (task.preview) {
-                partialPreview.src = task.preview;
-                partialPreview.classList.remove("hidden");
-            }
-            const elapsed = (i + 1) * 5;
-            document.querySelector("#loading p").textContent = `AI 正在生成图片，已等待 ${elapsed} 秒...`;
-        } catch (err) {
-            // 网络短暂异常时继续轮询。
-        }
+function saveState(state) {
+    try {
+        if (state) localStorage.setItem(stateKey, JSON.stringify(state));
+        else localStorage.removeItem(stateKey);
+    } catch {
+        showError("浏览器无法保存状态，请保持当前页面打开");
     }
-    return { status: "failed", error: "生成超时，请稍后重试。" };
 }
 
-async function resumeTask(taskId) {
-    if (!taskId || activePollingTaskId === taskId) return;
-
-    activePollingTaskId = taskId;
-    const btn = document.getElementById("generateBtn");
+function showLoading(start) {
+    startTime = start;
     hideError();
-    showLoading();
-    document.querySelector("#loading p").textContent = "正在恢复图片生成进度...";
-    btn.disabled = true;
-    btn.textContent = "生成中...";
+    visible("empty", false);
+    visible("retry", false);
+    visible("resultArea", false);
+    visible("resultActions", false);
+    visible("loading", true);
+    $("resultStatus").textContent = "";
+    $("resultMeta").textContent = "";
+    $("stage").textContent = files.length ? "正在提交参考图…" : "正在提交请求…";
+    $("generateBtn").disabled = true;
+    $("generateBtn").textContent = "生成中…";
+    const tick = () => {
+        const seconds = Math.max(0, Math.floor((Date.now() - startTime) / 1000));
+        $("elapsed").textContent = `已用时 ${seconds} 秒`;
+    };
+    tick();
+    timer = setInterval(tick, 1000);
+}
 
+function hideLoading() {
+    clearInterval(timer);
+    visible("partialPreview", false);
+    $("partialPreview").removeAttribute("src");
+    visible("loading", false);
+    $("generateBtn").disabled = false;
+    $("generateBtn").textContent = "生成图片";
+}
+
+function viewOriginal(url) {
+    $("original").onerror = () => {
+        $("viewer").close();
+        showError("原图加载失败，请检查链接是否已过期");
+    };
+    $("original").src = `${url}?preview=1`;
+    $("viewer").showModal();
+}
+$("closeViewer").onclick = () => $("viewer").close();
+$("viewer").onclose = () => $("original").removeAttribute("src");
+
+async function reuseImage(url, name) {
     try {
-        const result = await pollTask(taskId);
-        if (result.images?.length || result.image_url) {
-            showGeneratedImages(result.images?.length ? result.images : [result], result.error);
-        } else {
-            clearGenerationState();
-            showError(result.error || "生成失败，请重试。");
-        }
-    } finally {
-        activePollingTaskId = null;
-        hideLoading();
-        btn.disabled = false;
-        btn.textContent = "生成图片";
+        const response = await fetch(url, { credentials: "same-origin" });
+        if (!response.ok) throw new Error("无法读取原图，请重新下载后上传");
+        const blob = await response.blob();
+        addFiles([new File([blob], name, { type: blob.type })]);
+        $("dropZone").scrollIntoView({ block: "center" });
+    } catch (error) {
+        showError(error.message);
     }
+}
+
+function showGeneratedImages(result) {
+    const grid = $("resultArea");
+    const valid = (url) => /^\/api\/images\/[A-Za-z0-9_.-]+$/.test(url);
+    if (!result.images.every((image) => valid(image.image_url))) {
+        showError("旧版图片链接已停用，请重新生成。");
+        return;
+    }
+    lastResult = result;
+    visible("empty", false);
+    $("resultStatus").textContent = [
+        result.error ? "部分完成" : "已完成",
+        Number.isFinite(result.elapsed) ? `用时 ${result.elapsed} 秒` : "",
+        `${result.images.length} 张`,
+    ].filter(Boolean).join(" · ");
+    $("resultMeta").textContent = result.summary || "";
+    grid.replaceChildren();
+    result.images.forEach(({ image_url: url, image_name: name, thumbnail_url: thumb }, index) => {
+        const card = document.createElement("article");
+        const actions = document.createElement("div");
+        actions.className = "card-actions";
+        const download = document.createElement("a");
+        download.href = url;
+        download.download = name;
+        download.className = "download-btn";
+        download.textContent = `下载原图 ${index + 1}`;
+        actions.append(download);
+        if (!name.endsWith(".svg")) {
+            const zoom = button("查看原图", () => viewOriginal(url));
+            zoom.className = "zoom";
+            if (valid(thumb)) {
+                const image = new Image();
+                image.alt = `放大查看图片 ${index + 1}`;
+                image.loading = "lazy";
+                image.onerror = () => { zoom.textContent = "缩略图不可用 · 查看原图"; };
+                zoom.replaceChildren(image);
+                image.src = `${thumb}?preview=1`;
+            }
+            card.append(zoom);
+            actions.append(button("继续编辑", () => reuseImage(url, name)));
+        }
+        card.append(actions);
+        grid.append(card);
+    });
+    const archive = /^\/api\/archive\/[A-Za-z0-9_.-]+$/.test(result.archive);
+    visible("archive", archive);
+    if (archive) $("archive").href = result.archive;
+    visible("resultArea", true);
+    visible("resultActions", true);
+    $("again").textContent = repeatRequest ? "按原参数再生成" : "按当前设置生成";
+    if (result.error) showError(result.error);
+}
+
+async function pollTask(state) {
+    currentTask = state;
+    if (repeatRequest?.taskId !== state.taskId) repeatRequest = null;
+    saveState(state);
+    const deadline = Date.now() + 600000;
+    while (Date.now() < deadline) {
+        let task;
+        try {
+            task = await api(`/api/task/${state.taskId}`, { signal: AbortSignal.timeout(20000) });
+        } catch (error) {
+            if (error.status === 404) {
+                saveState(null);
+                currentTask = null;
+                throw new Error("任务不存在或服务已重启，请重新生成。");
+            }
+            $("stage").textContent = "暂时无法查询，正在重试…";
+        }
+        if (task?.status === "completed" || task?.status === "failed") {
+            currentTask = null;
+            if (!task.images?.length) {
+                saveState(null);
+                throw new Error(task.error || "生成失败，请重试");
+            }
+            const result = {
+                images: task.images, error: task.error, archive: task.archive_url,
+                elapsed: task.elapsed_seconds, summary: task.model ? describe(task) : state.summary,
+            };
+            saveState(result);
+            showGeneratedImages(result);
+            return;
+        }
+        if (task) {
+            if (Number.isFinite(task.elapsed_seconds)) startTime = Date.now() - task.elapsed_seconds * 1000;
+            $("stage").textContent = {
+                references: "正在保存参考图…", generating: "AI 正在生成图片…",
+                saving: `正在保存图片 ${task.saved || 0} / ${task.n}`,
+            }[task.stage] || "生成中…";
+            visible("partialPreview", Boolean(task.preview));
+            if (task.preview) $("partialPreview").src = task.preview;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    visible("retry", true);
+    showError("等待时间较长，任务可能仍在运行。可继续查询，无需重新生成。");
+}
+
+async function run(start, submit) {
+    const previousRequest = repeatRequest;
+    showLoading(start);
+    try {
+        const state = await submit();
+        if (matchMedia("(max-width: 850px)").matches) $("workspace").scrollIntoView();
+        await pollTask(state);
+    } catch (error) {
+        repeatRequest = previousRequest;
+        showError(error.message);
+        if (lastResult) showGeneratedImages(lastResult);
+        else visible("empty", true);
+    } finally {
+        hideLoading();
+        if (currentTask) $("generateBtn").textContent = "继续查询";
+    }
+}
+
+function generateImage() {
+    if ($("generateBtn").disabled) return;
+    if (currentTask) return resumeTask(currentTask);
+    const prompt = $("prompt").value.trim();
+    if (!prompt) return showError("请输入图片描述");
+    if ($("layerKind").value && !$("layer").files.length) return showError("请上传对应的透明 PNG 编辑层");
+    if ($("advanced").querySelector(":invalid")) $("advancedPanel").open = true;
+    if (!options.reportValidity()) return;
+
+    const config = settings();
+    const fields = new FormData(options);
+    fields.set("prompt", prompt);
+    fields.set("model", config.model.toLowerCase());
+    fields.set("size", config.size);
+    fields.set("quality", config.quality);
+    if (!fields.get("complexity")) fields.delete("complexity");
+    files.forEach((file) => fields.append("images", file));
+    if ($("layerKind").value) fields.append($("layerKind").value, $("layer").files[0]);
+    submitGeneration(config, fields);
+}
+
+function submitGeneration(config, fields) {
+    if ($("generateBtn").disabled) return;
+    const code = $("accessCode").value.trim();
+    if (!authenticated && !code) return showError("请先使用 Microsoft 登录，或输入访问口令");
+    const summary = describe(config);
+    const is4K = config.size.split("x").some((side) => Number(side) >= 3840);
+    if ((is4K || config.n >= 3) && !confirm(`${summary}\n本次生成可能产生较高费用，等待时间也会更长。确认生成？`)) return;
+    const body = new FormData();
+    fields.forEach((value, key) => body.append(key, value));
+    if (!authenticated) body.set("access_code", code);
+    const init = { method: "POST" };
+    if (body.has("images")) {
+        init.body = body;
+    } else {
+        init.headers = { "Content-Type": "application/json" };
+        init.body = JSON.stringify(Object.fromEntries(body));
+    }
+    const startedAt = Date.now();
+    run(startedAt, async () => {
+        try {
+            const data = await api("/api/generate", init);
+            if (!data.task_id) throw new Error("服务器未返回任务");
+            repeatRequest = { taskId: data.task_id, config, fields };
+            return { taskId: data.task_id, startedAt, summary };
+        } catch (error) {
+            if (error.status !== 409 || !error.taskId) throw error;
+            showError("已有任务正在生成，已切换到该任务，未重复提交。");
+            return { taskId: error.taskId, startedAt };
+        }
+    });
+}
+
+function resumeTask(state) {
+    if (!$("generateBtn").disabled) run(state.startedAt || Date.now(), () => state);
 }
 
 function restoreGenerationState() {
-    const state = loadGenerationState();
-    if (!state) return;
-
-    if (state.images?.length) {
-        showGeneratedImages(state.images, state.error);
-    } else if (state.imageUrl) {
-        showGeneratedImages([{ image_url: state.imageUrl }]);
-    } else if (state.taskId) {
-        resumeTask(state.taskId);
+    if ($("generateBtn").disabled) return;
+    let state;
+    try {
+        state = JSON.parse(localStorage.getItem(stateKey));
+    } catch {
+        showError("无法读取上次生成状态");
+        return;
+    }
+    if (state?.taskId) resumeTask(state);
+    else if (state?.images?.length && lastResult?.images[0].image_url !== state.images[0].image_url) {
+        repeatRequest = null;
+        showGeneratedImages(state);
     }
 }
 
-document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-        restoreGenerationState();
+options.onchange = updateOptions;
+$("customSize").oninput = updateOptions;
+$("layerKind").onchange = updateOptions;
+options.onsubmit = (event) => event.preventDefault();
+$("generateBtn").onclick = generateImage;
+$("again").onclick = () => {
+    if (repeatRequest) submitGeneration(repeatRequest.config, repeatRequest.fields);
+    else generateImage();
+};
+$("retry").onclick = () => resumeTask(currentTask);
+$("prompt").onkeydown = (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        generateImage();
     }
+};
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") restoreGenerationState();
 });
-
 window.addEventListener("pageshow", restoreGenerationState);
-
+updateOptions();
 loadAuthStatus();
+loadModelStatus();
 restoreGenerationState();

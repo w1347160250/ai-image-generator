@@ -1,4 +1,5 @@
 flask
+itsdangerous
 flask-cors
 openai>=3.74.1
 requests
