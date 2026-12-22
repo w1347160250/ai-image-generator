@@ -1,5 +1,4 @@
 import os
-import re
 
 import msal
 from flask import Blueprint, jsonify, redirect, request, session
@@ -92,21 +91,12 @@ def callback():
     return redirect("/")
 
 
-def can_use_advanced() -> bool:
-    """仅接受 Microsoft 登录会话中的完整企业账号名。"""
-    user = session.get("aad_user") or {}
-    username = user.get("username")
-    return isinstance(username, str) and bool(re.fullmatch(
-        r"[^@\s]+@bluecloudatlas\.cn", username, re.IGNORECASE | re.ASCII
-    ))
-
-
 @auth_bp.get("/status")
 def status():
     user = session.get("aad_user")
     if not user:
         return jsonify({"authenticated": False, "user": None})
-    return jsonify({"authenticated": True, "user": user, "advanced": can_use_advanced()})
+    return jsonify({"authenticated": True, "user": user})
 
 
 @auth_bp.route("/logout", methods=["GET", "POST"])

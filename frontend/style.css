@@ -60,14 +60,12 @@ option { background: #24203f; }
 :disabled { opacity: .56; cursor: not-allowed; }
 .field-tip { color: var(--muted); font-size: 13px; margin-top: 6px; overflow-wrap: anywhere; }
 .options-row { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.generation { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
 .basics { grid-template-columns: 1.6fr 1fr 1fr; }
 .basics select { padding-inline: 6px; font-size: 14px; }
 details { border-block: var(--line); }
 summary { padding: 13px 0; color: var(--accent); cursor: pointer; }
-#accessBadge { float: right; font-size: 12px; color: var(--muted); }
-#advanced { padding: 0; min-width: 0; border: none; }
-#advanced:disabled, .hidden { display: none !important; }
-#advancedHint { margin: 0 0 16px; }
+.hidden { display: none !important; }
 .actions { position: sticky; bottom: 0; padding: 10px 0 14px; background: #252040; border-radius: 12px; }
 #settings { text-align: center; margin: 0 4px 9px; }
 a { color: var(--accent); }

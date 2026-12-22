@@ -83,7 +83,6 @@ client = OpenAI(
 
 MAX_UPLOAD_IMAGES = 8
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
-BASIC_SIZES = {"1024x1024", "1024x1536", "1536x1024", "1536x864", "864x1536"}
 OUTPUT_TYPES = {
     "png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp",
     "gif": "image/gif", "svg": "image/svg+xml",
@@ -519,17 +518,6 @@ def generate_image():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
-    size = options["size"]
-    if not auth_module.can_use_advanced() and (
-        data.get("model") == "sunburst" or options["n"] > 1
-        or size not in BASIC_SIZES
-        or options["quality"] not in ("low", "medium", "high")
-        or options.get("complexity") or options.get("partial_images")
-        or options.get("background", "auto") != "auto"
-        or options.get("moderation", "auto") != "auto"
-    ):
-        return jsonify(error="高级选项需要使用 @bluecloudatlas.cn 账号登录"), 403
-
     uploaded_image_bytes_list = []
     if is_multipart:
         files = request.files.getlist("images")
@@ -580,7 +568,7 @@ def generate_image():
             "status": "processing",
             "stage": "references" if uploaded_image_bytes_list else "generating",
             "model": "Sunburst" if data.get("model") == "sunburst" else "Flare",
-            "size": size, "quality": options["quality"], "n": options["n"],
+            "size": options["size"], "quality": options["quality"], "n": options["n"],
             "output_format": options["output_format"],
             "reference_url": None,
             "reference_urls": None,

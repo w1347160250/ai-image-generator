@@ -42,13 +42,12 @@ async function api(path, init = {}) {
 for (let i = 1; i <= 10; i++) $("n").add(new Option(`${i} 张`, String(i)));
 
 function settings() {
-    const advanced = !$("advanced").disabled;
-    const size = advanced && $("advancedSize").value || $("size").value;
+    const size = $("size").value;
     return {
-        model: advanced && $("model").value === "sunburst" ? "Sunburst" : "Flare",
-        n: advanced ? Number($("n").value) : 1,
+        model: $("model").value === "sunburst" ? "Sunburst" : "Flare",
+        n: Number($("n").value),
         size: size === "custom" ? $("customSize").value.trim() : size,
-        quality: advanced && $("advancedQuality").value || $("quality").value,
+        quality: $("quality").value,
         output_format: $("outputFormat").value,
     };
 }
@@ -67,13 +66,11 @@ function toggleField(group, input, enabled) {
 function updateOptions() {
     const config = settings();
     const jpeg = config.output_format === "jpeg";
-    $("quality").disabled = !$("advanced").disabled && Boolean($("advancedQuality").value);
-    $("size").disabled = !$("advanced").disabled && Boolean($("advancedSize").value);
     $("background").querySelector('[value="transparent"]').disabled = jpeg;
     if (jpeg && $("background").value === "transparent") $("background").value = "auto";
     $("partial").disabled = config.n > 1;
     if (config.n > 1) $("partial").value = "0";
-    toggleField("customGroup", "customSize", $("size").disabled && $("advancedSize").value === "custom");
+    toggleField("customGroup", "customSize", $("size").value === "custom");
     toggleField("compressionGroup", "compression", jpeg);
     toggleField("layerGroup", "layer", Boolean($("layerKind").value));
     $("settings").textContent = describe(config);
@@ -84,20 +81,12 @@ function updateOptions() {
 
 function setAuth(data) {
     authenticated = data.authenticated === true;
-    const advanced = authenticated && data.advanced === true;
-    $("authStatus").textContent = [
-        data.user?.name || data.user?.username, advanced ? "企业版" : "基础版",
-    ].filter(Boolean).join(" · ");
+    $("authStatus").textContent = authenticated
+        ? data.user?.name || data.user?.username || "已登录"
+        : "可使用访问口令";
     visible("loginBtn", !authenticated);
     visible("logoutBtn", authenticated);
     visible("accessCodeGroup", !authenticated);
-    visible("advancedHint", !advanced);
-    $("accessBadge").textContent = advanced ? "已解锁" : "企业版专享";
-    $("advanced").disabled = !advanced;
-    if (!advanced) {
-        $("advanced").querySelectorAll("select").forEach((select) => { select.selectedIndex = 0; });
-    }
-    updateOptions();
 }
 
 async function loadAuthStatus() {
@@ -408,15 +397,12 @@ function generateImage() {
     const prompt = $("prompt").value.trim();
     if (!prompt) return showError("请输入图片描述");
     if ($("layerKind").value && !$("layer").files.length) return showError("请上传对应的透明 PNG 编辑层");
-    if ($("advanced").querySelector(":invalid")) $("advancedPanel").open = true;
     if (!options.reportValidity()) return;
 
     const config = settings();
     const fields = new FormData(options);
     fields.set("prompt", prompt);
-    fields.set("model", config.model.toLowerCase());
     fields.set("size", config.size);
-    fields.set("quality", config.quality);
     if (!fields.get("complexity")) fields.delete("complexity");
     files.forEach((file) => fields.append("images", file));
     if ($("layerKind").value) fields.append($("layerKind").value, $("layer").files[0]);

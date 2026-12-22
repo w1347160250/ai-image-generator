@@ -53,6 +53,20 @@
         </div>
 
         <form id="options">
+        <div class="options-row generation">
+            <div class="form-group">
+                <label for="model">生图模型 · GPT Image 2.6</label>
+                <select id="model" name="model" aria-describedby="modelTip">
+                    <option value="flare">Flare · 快速生成</option>
+                    <option value="sunburst" disabled>Sunburst · 精细制作（检查配置中）</option>
+                </select>
+                <p id="modelTip" class="field-tip" aria-live="polite"></p>
+            </div>
+            <div class="form-group">
+                <label for="n">生成张数</label>
+                <select id="n" name="n"></select>
+            </div>
+        </div>
         <div class="options-row basics">
             <div class="form-group">
                 <label for="size">尺寸</label>
@@ -62,6 +76,11 @@
                     <option value="1536x1024">1536×1024（横版）</option>
                     <option value="1536x864">16:9 横屏</option>
                     <option value="864x1536">9:16 竖屏</option>
+                    <option value="2048x2048">2K 方形</option>
+                    <option value="3840x2160">4K 横屏</option>
+                    <option value="2160x3840">4K 竖屏</option>
+                    <option value="auto">自动</option>
+                    <option value="custom">自定义</option>
                 </select>
             </div>
             <div class="form-group">
@@ -70,6 +89,9 @@
                     <option value="low">低（快速）</option>
                     <option value="medium">中</option>
                     <option value="high">高（较慢）</option>
+                    <option value="xhigh">超高</option>
+                    <option value="max">最高</option>
+                    <option value="auto">自动</option>
                 </select>
             </div>
             <div class="form-group">
@@ -77,66 +99,22 @@
                 <select id="outputFormat" name="output_format">
                     <option value="png">PNG</option>
                     <option value="jpeg">JPEG</option>
+                    <option value="webp" disabled>WebP（coming soon）</option>
+                    <option value="svg" disabled>SVG 矢量（coming soon）</option>
+                    <option value="gif" disabled>GIF 动画（coming soon）</option>
                 </select>
             </div>
+        </div>
+        <div class="form-group hidden" id="customGroup">
+            <label for="customSize">宽x高 · 16 的倍数，最长边 3840，长短边比 ≤ 3:1</label>
+            <input id="customSize" type="text" required pattern="[0-9]{1,4}x[0-9]{1,4}" placeholder="1536x864">
         </div>
         <div class="form-group hidden" id="compressionGroup">
             <label for="compression">输出压缩参数（0–100，100 保留最多细节）</label>
             <input id="compression" name="output_compression" type="number" min="0" max="100" value="100" required>
         </div>
-        <details id="advancedPanel">
-            <summary>高级选项 <span id="accessBadge">企业版专享</span></summary>
-            <p id="advancedHint" class="field-tip">使用 @bluecloudatlas.cn 账号登录，解锁 Sunburst、多图、4K 和更多设置。<a href="/api/auth/login">Microsoft 登录</a></p>
-            <fieldset id="advanced" disabled>
-            <div class="form-group">
-                <label for="model">生图模型 · GPT Image 2.6</label>
-                <select id="model" name="model" aria-describedby="modelTip">
-                    <option value="flare">Flare · 快速生成</option>
-                    <option value="sunburst" disabled>Sunburst · 精细制作（检查配置中）</option>
-                </select>
-                <p id="modelTip" class="field-tip" aria-live="polite">Flare 出图快，适合海报初稿、营销配图和批量试稿。</p>
-            </div>
-            <div class="options-row">
-                <div class="form-group">
-                    <label for="n">生成张数</label>
-                    <select id="n" name="n"></select>
-                </div>
-                <div class="form-group">
-                    <label for="advancedSize">高级尺寸</label>
-                    <select id="advancedSize">
-                        <option value="">使用上方尺寸</option>
-                        <option value="auto">自动</option>
-                        <option value="2048x2048">2K 方形</option>
-                        <option value="3840x2160">4K 横屏</option>
-                        <option value="2160x3840">4K 竖屏</option>
-                        <option value="custom">自定义</option>
-                    </select>
-                </div>
-            </div>
-            <div class="form-group hidden" id="customGroup">
-                <label for="customSize">宽x高 · 16 的倍数，最长边 3840，长短边比 ≤ 3:1</label>
-                <input id="customSize" type="text" required pattern="[0-9]{1,4}x[0-9]{1,4}" placeholder="1536x864">
-            </div>
-            <div class="options-row">
-                <div class="form-group">
-                    <label for="advancedQuality">高级质量</label>
-                    <select id="advancedQuality">
-                        <option value="">使用上方质量</option>
-                        <option value="xhigh">超高</option>
-                        <option value="max">最高</option>
-                        <option value="auto">自动</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label for="advancedFormat">更多格式</label>
-                    <select id="advancedFormat">
-                        <option value="">使用上方格式</option>
-                        <option value="webp" disabled>WebP（coming soon）</option>
-                        <option value="svg" disabled>SVG 矢量（coming soon）</option>
-                        <option value="gif" disabled>GIF 动画（coming soon）</option>
-                    </select>
-                </div>
-            </div>
+        <details open>
+            <summary>高级选项</summary>
             <div class="options-row">
                 <div class="form-group">
                     <label for="complexity">构图规划复杂度</label>
@@ -174,7 +152,6 @@
                     </select>
                 </div>
             </div>
-            </fieldset>
         </details>
         </form>
         <div class="actions">

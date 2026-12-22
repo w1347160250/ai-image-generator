@@ -60,14 +60,10 @@ See the [Azure generation](https://learn.microsoft.com/en-us/azure/foundry/refer
 and [OpenAI image guides](https://developers.openai.com/api/docs/guides/image-generation).
 
 Set `ACCESS_CODE` explicitly to enable access codes; there is no built-in fallback.
-Access codes and other Microsoft accounts can generate one Flare image with
-one of the five standard presets (1024×1024, 1024×1536, 1536×1024, 1536×864,
-864×1536), low/medium/high quality and PNG/JPEG. Only Microsoft sessions with an exact
-`@bluecloudatlas.cn` sign-in domain (`preferred_username`, falling back to
-`email`) unlock Sunburst, multiple images, automatic/custom/2K/4K sizes,
-xhigh/max/auto quality, complexity,
-non-default background/moderation and progressive previews. Use a tenant-specific
-Entra configuration. The server enforces these limits for generation and editing.
+Any authenticated Microsoft session or valid access code grants the same
+generation and editing options, regardless of email domain. This includes
+configured models, multiple images, automatic/custom/2K/4K sizes, all quality
+levels, complexity, background, moderation and progressive previews.
 
 `POST /api/generate` accepts `n` (1–10, default 1), `size`, `quality`, `complexity`,
 `background`, `moderation` and `output_format`. Use `output_compression` only for

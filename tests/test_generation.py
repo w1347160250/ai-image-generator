@@ -49,7 +49,7 @@ def batch(app_module, monkeypatch):
         monkeypatch.setattr(app_module, "client", sdk)
         client = app_module.app.test_client()
         with client.session_transaction() as session:
-            session["aad_user"] = {"id": "test", "username": "user@BlueCloudAtlas.cn"}
+            session["aad_user"] = {"id": "test", "username": "user@example.com"}
         yield SimpleNamespace(client=client, requests=requests,
                               saved=saved, pending=pending, responses=responses, sdk=sdk)
 
@@ -82,30 +82,34 @@ def test_batch_round_trip(batch, app_module):
     assert task["image_url"].startswith("/api/images/")
 
 
-@pytest.mark.parametrize("options", [
-    {"model": "sunburst"}, {"n": 2}, {"size": "auto"}, {"size": "1552x1024"},
-    {"size": "2048x2048"}, {"size": "3840x2160"}, {"size": "2160x3840"},
-    {"complexity": "low"}, {"background": "opaque"}, {"moderation": "low"},
-    {"partial_images": 1},
-    {"size": "1280x960"}, {"quality": "xhigh"}, {"quality": "max"}, {"quality": "auto"},
-])
-def test_advanced_requires_company_session(batch, app_module, monkeypatch, options):
+@pytest.mark.parametrize("use_code", [True, False])
+@pytest.mark.parametrize("edit", [True, False])
+def test_all_options_with_either_auth_method(batch, app_module, monkeypatch, use_code, edit):
     monkeypatch.setattr(app_module, "SUNBURST_DEPLOYMENT", "studio-pro")
-    assert batch.client.get("/api/auth/status").json["advanced"] is True
-    assert batch.client.post("/api/generate", json={**FIELDS, **options}).status_code == 202
-    batch.pending.clear()
+    fields = dict(prompt="a lighthouse", model="sunburst", n=2, size="3840x2160",
+                  quality="max", background="transparent", complexity="high", moderation="low")
+    if use_code:
+        batch.client.post("/api/auth/logout")
+        fields["access_code"] = VALID_ACCESS_CODE
+    payload = {"data": {**fields, "images": png()}} if edit else {"json": fields}
+    task = finish(batch, **payload)
+    assert task["status"] == "completed"
+    assert task["model"] == "Sunburst" and len(task["images"]) == 2
+    assert b"studio-pro" in batch.requests[0].content
+    assert b"3840x2160" in batch.requests[0].content
+
+
+def test_advanced_options_still_require_authentication(batch):
     batch.client.post("/api/auth/logout")
-    assert batch.client.post("/api/generate", json={**FIELDS, **options}).status_code == 403
-    with batch.client.session_transaction() as session:
-        session["aad_user"] = {"id": "test", "username": "user@bluecloudatlas.cn.example"}
-    assert batch.client.get("/api/auth/status").json["advanced"] is False
-    data = {**FIELDS, **options, "images": png(), "advanced": "true"}
-    assert batch.client.post("/api/generate", data=data).status_code == 403
+    fields = {"prompt": "a lighthouse", "model": "sunburst", "n": 3, "size": "3840x2160"}
+    assert batch.client.post("/api/generate", json=fields).status_code == 403
+    assert batch.client.post("/api/generate", data={**fields, "access_code": "wrong",
+                                                    "images": png()}).status_code == 403
     assert not batch.pending
 
 
 @pytest.mark.parametrize("quality,fmt", [("low", "png"), ("medium", "jpeg"), ("high", "jpeg")])
-def test_basic_flare_with_access_code(batch, quality, fmt):
+def test_flare_with_access_code(batch, quality, fmt):
     batch.client.post("/api/auth/logout")
     batch.responses.pop()
     task = finish(batch, json={**FIELDS, "size": "1536x1024", "background": "auto",
@@ -254,7 +258,7 @@ def test_invalid_options(batch, options):
 
 @pytest.mark.parametrize("fmt", ["gif", "svg", "webp"])
 @pytest.mark.parametrize("multipart", [False, True])
-def test_unreleased_formats_blocked_even_for_company(batch, fmt, multipart):
+def test_unreleased_formats_blocked(batch, fmt, multipart):
     fields = {**FIELDS, "output_format": fmt}
     payload = {"data": {**fields, "images": png()}} if multipart else {"json": fields}
     response = batch.client.post("/api/generate", **payload)
