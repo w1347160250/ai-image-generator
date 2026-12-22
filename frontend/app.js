@@ -39,15 +39,22 @@ async function api(path, init = {}) {
     return data;
 }
 
-for (let i = 1; i <= 10; i++) $("n").add(new Option(`${i} 张`, String(i)));
+const sizes = {
+    standard: { "1:1": "1024x1024", "2:3": "1024x1536", "3:2": "1536x1024", "16:9": "1536x864", "9:16": "864x1536" },
+    "2k": { "1:1": "2048x2048", "2:3": "1344x2016", "3:2": "2016x1344", "16:9": "2048x1152", "9:16": "1152x2048" },
+    "4k": { "16:9": "3840x2160", "9:16": "2160x3840" },
+};
+const controls = options.elements;
 
 function settings() {
-    const size = $("size").value;
+    const resolution = controls.resolution.value;
+    const size = resolution === "custom" ? $("customSize").value.trim()
+        : resolution === "auto" ? "auto" : sizes[resolution][controls.ratio.value];
     return {
-        model: $("model").value === "sunburst" ? "Sunburst" : "Flare",
+        model: controls.model.value === "sunburst" ? "Sunburst" : "Flare",
         n: Number($("n").value),
-        size: size === "custom" ? $("customSize").value.trim() : size,
-        quality: $("quality").value,
+        size,
+        quality: controls.quality.value,
         output_format: $("outputFormat").value,
     };
 }
@@ -64,26 +71,41 @@ function toggleField(group, input, enabled) {
 }
 
 function updateOptions() {
+    const resolution = controls.resolution.value;
+    const presets = sizes[resolution];
+    const ratio = controls.ratio;
+    if (resolution === "4k" && !presets[ratio.value]) {
+        ratio.value = ratio.value === "2:3" ? "9:16" : "16:9";
+    }
+    for (const choice of ratio) choice.disabled = !presets?.[choice.value];
     const config = settings();
     const jpeg = config.output_format === "jpeg";
+    $("minus").disabled = config.n <= 1;
+    $("plus").disabled = config.n >= 10;
     $("background").querySelector('[value="transparent"]').disabled = jpeg;
     if (jpeg && $("background").value === "transparent") $("background").value = "auto";
     $("partial").disabled = config.n > 1;
     if (config.n > 1) $("partial").value = "0";
-    toggleField("customGroup", "customSize", $("size").value === "custom");
+    toggleField("customGroup", "customSize", resolution === "custom");
     toggleField("compressionGroup", "compression", jpeg);
     toggleField("layerGroup", "layer", Boolean($("layerKind").value));
+    $("dimensions").textContent = presets ? config.size.replace("x", " × ")
+        : resolution === "auto" ? "由模型决定" : "自定义尺寸";
     $("settings").textContent = describe(config);
-    $("modelTip").textContent = config.model === "Sunburst"
-        ? "注重细节和编辑一致性，适合精修，耗时较长。"
-        : "出图快，适合初稿和批量试稿。";
+}
+
+$("minus").onclick = () => changeCount(-1);
+$("plus").onclick = () => changeCount(1);
+function changeCount(delta) {
+    $("n").value = Math.min(10, Math.max(1, Number($("n").value) + delta));
+    updateOptions();
 }
 
 function setAuth(data) {
     authenticated = data.authenticated === true;
     $("authStatus").textContent = authenticated
         ? data.user?.name || data.user?.username || "已登录"
-        : "可使用访问口令";
+        : "";
     visible("loginBtn", !authenticated);
     visible("logoutBtn", authenticated);
     visible("accessCodeGroup", !authenticated);
@@ -111,14 +133,31 @@ $("logoutBtn").onclick = async () => {
 };
 
 async function loadModelStatus() {
-    const sunburst = $("model").querySelector('[value="sunburst"]');
+    const sunburst = $("sunburst");
     try {
         const health = await api("/api/health");
         sunburst.disabled = health.sunburst_configured !== true;
-        sunburst.textContent = sunburst.disabled ? "Sunburst（未配置）" : "Sunburst · 精细制作";
+        $("modelTip").textContent = sunburst.disabled ? "未配置" : "精细制作";
     } catch {
-        sunburst.textContent = "Sunburst · 配置检查失败，请刷新";
+        $("modelTip").textContent = "检查失败，请刷新";
     }
+}
+
+if (document.fullscreenEnabled) {
+    visible("expand", true);
+    $("expand").onclick = async () => {
+        try {
+            if (document.fullscreenElement) await document.exitFullscreen();
+            else await $("workspace").requestFullscreen();
+        } catch (error) {
+            showError(`全屏切换失败：${error.message}`);
+        }
+    };
+    document.addEventListener("fullscreenchange", () => {
+        const label = document.fullscreenElement ? "退出全屏" : "全屏查看画布";
+        $("expand").title = label;
+        $("expand").setAttribute("aria-label", label);
+    });
 }
 
 function button(text, action) {
@@ -234,7 +273,7 @@ function showLoading(start) {
     $("resultMeta").textContent = "";
     $("stage").textContent = files.length ? "正在提交参考图…" : "正在提交请求…";
     $("generateBtn").disabled = true;
-    $("generateBtn").textContent = "生成中…";
+    $("generateText").textContent = "生成中…";
     const tick = () => {
         const seconds = Math.max(0, Math.floor((Date.now() - startTime) / 1000));
         $("elapsed").textContent = `已用时 ${seconds} 秒`;
@@ -249,7 +288,7 @@ function hideLoading() {
     $("partialPreview").removeAttribute("src");
     visible("loading", false);
     $("generateBtn").disabled = false;
-    $("generateBtn").textContent = "生成图片";
+    $("generateText").textContent = "开始创作";
 }
 
 function viewOriginal(url) {
@@ -387,7 +426,7 @@ async function run(start, submit) {
         else visible("empty", true);
     } finally {
         hideLoading();
-        if (currentTask) $("generateBtn").textContent = "继续查询";
+        if (currentTask) $("generateText").textContent = "继续查询";
     }
 }
 
@@ -395,12 +434,17 @@ function generateImage() {
     if ($("generateBtn").disabled) return;
     if (currentTask) return resumeTask(currentTask);
     const prompt = $("prompt").value.trim();
-    if (!prompt) return showError("请输入图片描述");
+    if (!prompt) {
+        $("prompt").focus();
+        return showError("请输入图片描述");
+    }
     if ($("layerKind").value && !$("layer").files.length) return showError("请上传对应的透明 PNG 编辑层");
     if (!options.reportValidity()) return;
 
     const config = settings();
     const fields = new FormData(options);
+    fields.delete("resolution");
+    fields.delete("ratio");
     fields.set("prompt", prompt);
     fields.set("size", config.size);
     if (!fields.get("complexity")) fields.delete("complexity");
@@ -412,7 +456,10 @@ function generateImage() {
 function submitGeneration(config, fields) {
     if ($("generateBtn").disabled) return;
     const code = $("accessCode").value.trim();
-    if (!authenticated && !code) return showError("请先使用 Microsoft 登录，或输入访问口令");
+    if (!authenticated && !code) {
+        $("accessCode").focus();
+        return showError("请先使用 Microsoft 登录，或输入访问口令");
+    }
     const summary = describe(config);
     const is4K = config.size.split("x").some((side) => Number(side) >= 3840);
     if ((is4K || config.n >= 3) && !confirm(`${summary}\n本次生成可能产生较高费用，等待时间也会更长。确认生成？`)) return;
@@ -471,6 +518,9 @@ $("again").onclick = () => {
     else generateImage();
 };
 $("retry").onclick = () => resumeTask(currentTask);
+$("prompt").oninput = () => {
+    $("promptCount").textContent = `${$("prompt").value.length} / ${$("prompt").maxLength}`;
+};
 $("prompt").onkeydown = (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
