@@ -32,6 +32,8 @@ logger = logging.getLogger("app")
 ENDPOINT = os.environ.get("AZURE_OPENAI_ENDPOINT", "").strip()
 DEPLOYMENT = os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-image-2").strip()
 SUNBURST_DEPLOYMENT = os.environ.get("AZURE_OPENAI_DEPLOYMENT_SUNBURST", "").strip()
+IMAGE2_DEPLOYMENT = os.environ.get("AZURE_OPENAI_DEPLOYMENT_IMAGE2", "").strip()
+MODEL_LABELS = {"flare": "Flare", "sunburst": "Sunburst", "image-2": "Image-2"}
 API_KEY = os.environ.get("AZURE_OPENAI_API_KEY", "").strip()
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "").strip()
 AZURE_STORAGE_CONNECTION_STRING = os.environ.get("AZURE_STORAGE_CONNECTION_STRING", "").strip()
@@ -274,16 +276,23 @@ def _image_options(data):
         return int(raw)
 
     model = data.get("model", "flare")
-    if model not in ("flare", "sunburst"):
-        raise ValueError("模型仅支持 Flare 或 Sunburst")
-    if model == "sunburst" and not SUNBURST_DEPLOYMENT:
-        raise ValueError("尚未配置 Sunburst 部署，请选择 Flare 或联系管理员")
+    deployments = {"flare": DEPLOYMENT, "sunburst": SUNBURST_DEPLOYMENT, "image-2": IMAGE2_DEPLOYMENT}
+    if not isinstance(model, str) or model not in deployments:
+        raise ValueError("模型仅支持 Flare、Sunburst 或 Image-2")
+    if not deployments[model]:
+        raise ValueError(f"尚未配置 {MODEL_LABELS[model]} 部署，请切换模型或联系管理员")
+    if model == "image-2":
+        if "complexity" in data:
+            raise ValueError("Image-2 不支持设置构图规划复杂度")
+        if data.get("background") == "transparent":
+            raise ValueError("Image-2 暂未开放透明背景，请选择自动或不透明")
     options = {
-        "model": SUNBURST_DEPLOYMENT if model == "sunburst" else DEPLOYMENT,
+        "model": deployments[model],
         "n": integer("n", 1, 1, 10),
     }
     for key, values in {
-        "quality": ("low", "medium", "high", "xhigh", "max", "auto"),
+        "quality": ("low", "medium", "high", "auto") if model == "image-2" else
+                   ("low", "medium", "high", "xhigh", "max", "auto"),
         "output_format": ("png", "jpeg"),
         "background": ("auto", "transparent", "opaque"),
         "complexity": ("low", "medium", "high"),
@@ -293,6 +302,8 @@ def _image_options(data):
             continue
         value = data.get(key, values[0])
         if value not in values:
+            if model == "image-2" and key == "quality":
+                raise ValueError("Image-2 质量仅支持低、中、高或自动")
             raise ValueError(f"不支持的 {key}，可选：{', '.join(values)}")
         options[key] = value
 
@@ -410,7 +421,8 @@ def index():
 def health_check():
     logger.info("Health check endpoint called.")
     return jsonify({"status": "ok", "deployment": DEPLOYMENT,
-                    "sunburst_configured": bool(SUNBURST_DEPLOYMENT)})
+                    "sunburst_configured": bool(SUNBURST_DEPLOYMENT),
+                    "image2_configured": bool(IMAGE2_DEPLOYMENT)})
 
 
 _tasks = {}
@@ -519,6 +531,8 @@ def generate_image():
 
     if data.get("output_format") in ("gif", "svg", "webp"):
         return jsonify(error="WebP、GIF 和 SVG 暂未开放（coming soon），请选择 PNG 或 JPEG"), 400
+    if data.get("model") == "image-2" and ("markup" in data or "markup" in request.files):
+        return jsonify(error="Image-2 不支持标注层，请使用蒙版"), 400
 
     prompt = data.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
@@ -584,7 +598,7 @@ def generate_image():
             "_started": started,
             "status": "processing",
             "stage": "references" if uploaded_image_bytes_list else "generating",
-            "model": "Sunburst" if data.get("model") == "sunburst" else "Flare",
+            "model": MODEL_LABELS[data.get("model", "flare")],
             "size": options["size"], "quality": options["quality"], "n": options["n"],
             "output_format": options["output_format"],
             "reference_url": None,

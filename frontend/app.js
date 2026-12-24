@@ -100,7 +100,7 @@ function settings() {
 
 function describe(config) {
     const size = config.size === "auto" ? "自动尺寸" : config.size.replace("x", "×");
-    const model = { flare: "Flare", sunburst: "Sunburst" }[config.model] || config.model;
+    const model = { flare: "Flare", sunburst: "Sunburst", "image-2": "Image-2" }[config.model] || config.model;
     return [model, `${config.n} 张`, size || "待填尺寸", qualityLabels[config.quality],
         config.output_format.toUpperCase()].join(" · ");
 }
@@ -110,7 +110,35 @@ function toggleField(group, input, enabled) {
     $(input).disabled = !enabled;
 }
 
+function updateModelOptions() {
+    const image2 = controls.model.value === "image-2";
+    visible("image2Hint", image2);
+    for (const choice of controls.quality) {
+        if (choice.value !== "xhigh" && choice.value !== "max") continue;
+        if (image2 && choice.checked) controls.quality.value = "high";
+        choice.disabled = image2;
+        choice.closest("label").hidden = image2;
+    }
+    toggleField("complexityGroup", "complexity", !image2);
+    if (image2) controls.complexity.value = "";
+
+    const transparent = $("background").querySelector('[value="transparent"]');
+    transparent.hidden = image2;
+    transparent.disabled = image2 || $("outputFormat").value === "jpeg";
+    if (transparent.disabled && transparent.selected) $("background").value = "auto";
+
+    const markup = $("layerKind").querySelector('[value="markup"]');
+    markup.hidden = image2;
+    markup.disabled = image2;
+    visible("markupHint", !image2);
+    if (image2 && markup.selected) {
+        $("layerKind").value = "";
+        $("layer").value = "";
+    }
+}
+
 function updateOptions() {
+    updateModelOptions();
     const resolution = controls.resolution.value;
     const presets = sizes[resolution];
     const ratio = controls.ratio;
@@ -128,8 +156,6 @@ function updateOptions() {
     const jpeg = config.output_format === "jpeg";
     $("minus").disabled = config.n <= 1;
     $("plus").disabled = config.n >= 10;
-    $("background").querySelector('[value="transparent"]').disabled = jpeg;
-    if (jpeg && $("background").value === "transparent") $("background").value = "auto";
     $("partial").disabled = config.n > 1;
     if (config.n > 1) $("partial").value = "0";
     toggleField("customGroup", "customSize", resolution === "custom");
@@ -185,13 +211,17 @@ $("logoutBtn").onclick = async () => {
 
 async function loadModelStatus() {
     const sunburst = $("sunburst");
+    const image2 = $("image2");
     try {
         const health = await api("/api/health");
         sunburst.disabled = health.sunburst_configured !== true;
+        image2.disabled = health.image2_configured !== true;
         $("modelTip").textContent = sunburst.disabled ? "未配置" : "精细制作";
+        $("image2Tip").textContent = image2.disabled ? "未配置" : "通用创作";
         $("fineTip").textContent = sunburst.disabled ? "暂不可用" : "细节优先";
     } catch {
-        $("modelTip").textContent = "检查失败，请刷新";
+        $("modelTip").textContent = "检查失败";
+        $("image2Tip").textContent = "检查失败";
         $("fineTip").textContent = "检查失败";
     }
     $("fine").disabled = sunburst.disabled;

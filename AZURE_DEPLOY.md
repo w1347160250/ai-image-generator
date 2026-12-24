@@ -45,18 +45,31 @@ After deployment, open:
   images remain downloadable. Reload again: the canvas should be empty and
   no previous thumbnails should be requested.
 
-### GPT Image 2.6 Flare and Sunburst
+### GPT Image 2.6 Flare, Sunburst and GPT Image 2
 
 Use the **deployment name** configured in Azure, not necessarily the model ID.
 Install the updated backend requirements and use the `/openai/v1` endpoint.
-Keep `AZURE_OPENAI_DEPLOYMENT` for Flare. In App Service → Environment variables
-→ App settings, optionally add `AZURE_OPENAI_DEPLOYMENT_SUNBURST` with the
-actual Sunburst deployment name (for example `gpt-image-2.6-sunburst`). Apply
-the change. Both deployments must be accessible with the same endpoint and API key.
-`GET /api/health` reports `sunburst_configured`, not a live model access check.
-`POST /api/generate` accepts `model=flare` (default) or `model=sunburst` for
-both generation and edits. Without the optional setting, Sunburst is disabled
-and explicit Sunburst requests are rejected rather than rerouted.
+In App Service → Environment variables → App settings, keep the existing
+Flare and Sunburst settings and add the optional Image-2 setting, then apply.
+All deployments must be accessible with the same endpoint and API key.
+
+| 更多设置 → 生成模型 | `POST /api/generate` model | App setting | Example deployment name |
+| --- | --- | --- | --- |
+| Flare (default) | `flare` | `AZURE_OPENAI_DEPLOYMENT` | `gpt-image-2.6-flare` |
+| Sunburst (optional) | `sunburst` | `AZURE_OPENAI_DEPLOYMENT_SUNBURST` | `gpt-image-2.6-sunburst` |
+| Image-2 (optional) | `image-2` | `AZURE_OPENAI_DEPLOYMENT_IMAGE2` | `gpt-image-2` |
+
+`GET /api/health` reports `sunburst_configured` and `image2_configured`.
+These check configuration, not live model access. Missing optional deployments
+are disabled in the UI and rejected on both generation and edit requests.
+
+Image-2 supports `low`, `medium`, `high` and `auto` quality, existing sizes
+(including 4K), batch generation, single-image previews and mask edits.
+It does not use `complexity` or `markup`. The app leaves transparent backgrounds
+off for Image-2 because Azure lists this feature as preview. When switching
+to Image-2, the UI changes `xhigh`/`max` to `high`, resets transparency to
+`auto`, and clears any markup layer. The API rejects incompatible requests
+before creating a task.
 
 See the [Azure generation](https://learn.microsoft.com/en-us/azure/foundry/reference/rest/images-create-image),
 [edit](https://learn.microsoft.com/en-us/azure/foundry/reference/rest/images-create-image-edit-multipart-images-create-image-edit-json)
@@ -64,9 +77,8 @@ and [OpenAI image guides](https://developers.openai.com/api/docs/guides/image-ge
 
 Set `ACCESS_CODE` explicitly to enable access codes; there is no built-in fallback.
 Any authenticated Microsoft session or valid access code grants the same
-generation and editing options, regardless of email domain. This includes
-configured models, multiple images, automatic/custom/2K/4K sizes, all quality
-levels, complexity, background, moderation and progressive previews.
+generation and editing options, regardless of email domain. Available options
+depend on the selected model, not the authentication method.
 
 The UI starts with **均衡** (Flare, medium quality, model-default complexity),
 automatic sizing and one PNG. **快速** uses Flare with low quality and low

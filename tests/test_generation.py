@@ -268,10 +268,57 @@ def test_select_model_per_request(batch, app_module, monkeypatch):
     ]
 
 
+@pytest.fixture
+def image2_env(monkeypatch):
+    monkeypatch.setenv("AZURE_OPENAI_DEPLOYMENT_IMAGE2", "studio-image-2")
+
+
+@pytest.mark.usefixtures("image2_env")
+def test_image2_generation_and_mask_edit(batch):
+    health = batch.client.get("/api/health").json
+    assert health["image2_configured"] is True
+    assert "studio-image-2" not in health.values()
+    fields = {"model": "image-2", "prompt": "a lighthouse", "n": 2}
+    task = finish(batch, json={**fields, "quality": "high", "size": "3840x2160",
+                               "output_format": "jpeg", "output_compression": 80})
+    assert task["status"] == "completed" and task["model"] == "Image-2"
+    assert task["image_name"].startswith("AI-Image-2-")
+    body = json.loads(batch.requests[0].content)
+    assert body == {**fields, "model": "studio-image-2", "quality": "high", "size": "3840x2160",
+                    "output_format": "jpeg", "output_compression": 80}
+
+    batch.client.post("/api/auth/logout")
+    edit = finish(batch, data={**fields, "access_code": VALID_ACCESS_CODE, "images": png(),
+                               "mask": png(), "quality": "auto", "size": "auto"})
+    assert edit["status"] == "completed" and edit["model"] == "Image-2"
+    request = batch.requests[1]
+    assert request.url.path.endswith("/images/edits")
+    assert b'name="model"\r\n\r\nstudio-image-2' in request.content
+    assert b'name="mask"' in request.content
+    assert b'name="complexity"' not in request.content
+
+
+@pytest.mark.usefixtures("image2_env")
+@pytest.mark.parametrize("unsupported", [
+    {"quality": "xhigh"}, {"quality": "max"}, {"complexity": "low"},
+    {"background": "transparent"}, {"markup": True},
+])
+def test_image2_rejects_incompatible_options_before_submission(batch, unsupported):
+    fields = {**FIELDS, "model": "image-2", **unsupported}
+    if "markup" in unsupported:
+        response = batch.client.post("/api/generate", data={**fields, "images": png(), "markup": png()})
+    else:
+        response = batch.client.post("/api/generate", json=fields)
+    assert response.status_code == 400 and "Image-2" in response.json["error"]
+    assert not batch.pending and not batch.requests
+
+
 def test_reject_unavailable_or_arbitrary_model(batch, app_module, monkeypatch):
     monkeypatch.setattr(app_module, "SUNBURST_DEPLOYMENT", "")
-    assert batch.client.get("/api/health").json["sunburst_configured"] is False
-    for model in ("sunburst", "other-deployment"):
+    monkeypatch.setattr(app_module, "IMAGE2_DEPLOYMENT", "")
+    health = batch.client.get("/api/health").json
+    assert health["sunburst_configured"] is False and health["image2_configured"] is False
+    for model in ("sunburst", "image-2", "other-deployment"):
         response = batch.client.post("/api/generate", json={**FIELDS, "model": model})
         assert response.status_code == 400
     assert not batch.pending
